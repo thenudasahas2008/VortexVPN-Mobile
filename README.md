@@ -1,0 +1,21 @@
+# VortexVPN Mobile (Android APK)
+
+**VortexVPN Mobile** is the dedicated Android edition built with **Kotlin + Jetpack Compose + Xray-core (`libv2ray`) + C `hev-socks5-tunnel`**.
+
+## Download & Install (Android 10+)
+1. Go to the **[Latest Releases Page](https://github.com/thenudasahas2008/VortexVPN-Mobile/releases/latest)**.
+2. Download **`VortexVPN-v1.0.2.apk`** on your phone.
+3. Open the downloaded `.apk` (enable **Install unknown apps** if prompted by Android).
+4. Grant VPN connection permission when tapping **CONNECT**, and tap **Allow** on the **Unrestricted Background Battery** banner for maximum resilience across phone calls and Recents swipes.
+
+> **Automatic Updates:** VortexVPN Mobile automatically checks this repository's GitHub Releases when opened and shows a popup with **Download & Install** whenever a newer `.apk` is released. You can also check manually in **Settings -> App Updates -> Check Updates**.
+
+## Key Mobile Features
+- **Instant Full-Speed 4G / 5G / Wi-Fi:** `2 MB` native `hev-socks5-tunnel` TCP window (`tcp-buffer-size: 2097152`), `8500` jumbo virtual TUN frames, `tcpNoDelay`, and `4 MB` Xray relay buffer for instant full-speed uploads & downloads.
+- **Recents Swipe Survival:** Foreground `VpnService` (`stopWithTask="false"`, `START_STICKY`) stays active even if swiped away from Recents — disconnect strictly from inside the app.
+- **Phone Call Resilience:** Holds `PARTIAL_WAKE_LOCK` and handles carrier VoLTE / 4G / 5G / Wi-Fi handoffs seamlessly via `ConnectivityManager.NetworkCallback` without dropping the tunnel.
+- **Config Import & Tuning:** `vless://`, `vmess://`, `trojan://`, `ss://`, `wireguard://`, WireGuard `.conf`, JSON, Subscription URLs, Clipboard Paste, File import, SNI/Host/Transport/uTLS tuning & Auto-SNI cert mismatch handling.
+- **Ookla-Style 270° Speed Test & Site Tester:** Multi-mirror Download/Upload/Ping/Jitter gauge + `online-fix.me` reachability checker.
+
+## Related Repository
+- **Windows PC Edition:** [VortexVPN-PC](https://github.com/thenudasahas2008/VortexVPN-PC)
