@@ -215,7 +215,7 @@ private fun VortexMobileRoot(
                             .background(VortexColors.Cyan.copy(alpha = 0.14f))
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
-                        Text("v1.0.2", color = VortexColors.Cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text("v1.0.3", color = VortexColors.Cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
                 }
                 Text(

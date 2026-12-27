@@ -269,6 +269,10 @@ object XrayConfigBuilder {
                 })
             })
             add(buildJsonObject {
+                put("tag", "dns-out")
+                put("protocol", "dns")
+            })
+            add(buildJsonObject {
                 put("tag", "block")
                 put("protocol", "blackhole")
                 put("settings", buildJsonObject {
@@ -280,17 +284,30 @@ object XrayConfigBuilder {
         val dnsServers = buildJsonArray {
             if (priorityDomains.isNotEmpty()) {
                 add(buildJsonObject {
-                    put("address", "1.1.1.1")
+                    put("address", "tcp://1.1.1.1")
                     put("domains", buildJsonArray {
                         priorityDomains.forEach { d -> add(JsonPrimitive("domain:$d")) }
                     })
                 })
             }
+            add(JsonPrimitive("tcp://$primaryDns"))
+            add(JsonPrimitive("tcp://8.8.8.8"))
             add(JsonPrimitive(primaryDns))
-            add(JsonPrimitive("8.8.8.8"))
         }
 
         val rules = buildJsonArray {
+            // Hijack all DNS queries from TUN & local HTTP proxy through Xray's TCP/proxy DNS resolver
+            if (settings.dnsShield) {
+                add(buildJsonObject {
+                    put("type", "field")
+                    put("inboundTag", buildJsonArray {
+                        add(JsonPrimitive("socks-in"))
+                        add(JsonPrimitive("http-in"))
+                    })
+                    put("port", "53")
+                    put("outboundTag", "dns-out")
+                })
+            }
             // Reject QUIC UDP:443 so Cloudflare & sites load rapidly over HTTP/2 TCP without stalls
             if (settings.optimizeWebQuic) {
                 add(buildJsonObject {
@@ -323,6 +340,13 @@ object XrayConfigBuilder {
                 put("ip", buildJsonArray { add(JsonPrimitive("geoip:private")) })
                 put("outboundTag", "direct")
             })
+            if (settings.blockIpv6) {
+                add(buildJsonObject {
+                    put("type", "field")
+                    put("ip", buildJsonArray { add(JsonPrimitive("::/0")) })
+                    put("outboundTag", "block")
+                })
+            }
         }
 
         val root = buildJsonObject {

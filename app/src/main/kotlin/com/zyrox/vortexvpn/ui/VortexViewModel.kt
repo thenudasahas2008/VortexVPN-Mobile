@@ -92,8 +92,12 @@ class VortexViewModel(app: Application) : AndroidViewModel(app) {
                 @Suppress("DEPRECATION")
                 app.packageManager.getPackageInfo(app.packageName, 0).versionName
             }
-        }.getOrNull() ?: "1.0.2"
+        }.getOrNull() ?: "1.0.3"
     }
+
+    private fun effectiveHttpPort(): Int =
+        if (telemetry.value.phase == ConnectionPhase.CONNECTED) VpnRuntimeState.activeHttpPort
+        else _settings.value.httpPort
 
     fun dismissUpdateDialog() {
         _showUpdateDialog.value = false
@@ -107,7 +111,7 @@ class VortexViewModel(app: Application) : AndroidViewModel(app) {
             val res = AppUpdateManager.checkLatestRelease(
                 currentVersion = getCurrentVersionName(),
                 viaVpn = viaVpn,
-                httpPort = _settings.value.httpPort
+                httpPort = effectiveHttpPort()
             )
             res.onSuccess { info ->
                 _updateInfo.value = info
@@ -137,14 +141,15 @@ class VortexViewModel(app: Application) : AndroidViewModel(app) {
                 context = getApplication(),
                 downloadUrl = url,
                 viaVpn = viaVpn,
-                httpPort = _settings.value.httpPort,
+                httpPort = effectiveHttpPort(),
                 onProgress = { pct -> _updateDownloadPct.value = pct }
             )
             _isDownloadingUpdate.value = false
             res.onSuccess { file ->
-                _showUpdateDialog.value = false
-                AppUpdateManager.launchApkInstaller(getApplication(), file).onFailure { err ->
-                    showMessage("Installer launch error: ${err.message}")
+                AppUpdateManager.launchApkInstaller(getApplication(), file).onSuccess {
+                    _showUpdateDialog.value = false
+                }.onFailure { err ->
+                    showMessage(err.message ?: "Installer launch failed")
                 }
             }.onFailure { err ->
                 showMessage("Update download failed: ${err.message}")
@@ -241,7 +246,7 @@ class VortexViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             val viaVpn = telemetry.value.phase == ConnectionPhase.CONNECTED
-            val res = SpeedTestEngine.fetchSubscription(trimmed, viaVpn, _settings.value.httpPort)
+            val res = SpeedTestEngine.fetchSubscription(trimmed, viaVpn, effectiveHttpPort())
             res.onSuccess { body ->
                 importRawText(body, groupName.ifBlank { "Subscription" })
             }.onFailure { err ->
@@ -319,7 +324,7 @@ class VortexViewModel(app: Application) : AndroidViewModel(app) {
             val name = snap.profileName ?: "VPN"
             val res = SpeedTestEngine.runSpeedTest(
                 viaVpn = viaVpn,
-                httpPort = _settings.value.httpPort,
+                httpPort = effectiveHttpPort(),
                 profileName = name,
                 onProgress = { p -> VpnRuntimeState.updateSpeedTestProgress(p) }
             )
@@ -352,7 +357,7 @@ class VortexViewModel(app: Application) : AndroidViewModel(app) {
             val res = SpeedTestEngine.checkSiteAccess(
                 target.ifBlank { "online-fix.me" },
                 viaVpn,
-                _settings.value.httpPort
+                effectiveHttpPort()
             )
             _siteCheckResult.value = res
             _isCheckingSite.value = false

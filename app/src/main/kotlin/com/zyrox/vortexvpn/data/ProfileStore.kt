@@ -35,7 +35,14 @@ class ProfileStore(context: Context) {
     fun loadSettings(): AppSettings {
         if (!settingsFile.exists()) return AppSettings()
         return runCatching {
-            json.decodeFromString<AppSettings>(settingsFile.readText())
+            val loaded = json.decodeFromString<AppSettings>(settingsFile.readText())
+            if (loaded.mtu == 1400) {
+                val upgraded = loaded.copy(mtu = 8500)
+                saveSettings(upgraded)
+                upgraded
+            } else {
+                loaded
+            }
         }.getOrElse { AppSettings() }
     }
 

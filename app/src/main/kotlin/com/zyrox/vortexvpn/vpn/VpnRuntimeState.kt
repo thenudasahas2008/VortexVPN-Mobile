@@ -32,6 +32,9 @@ object VpnRuntimeState {
     private val _speedTests = MutableStateFlow<List<SpeedTestResult>>(emptyList())
     val speedTests: StateFlow<List<SpeedTestResult>> = _speedTests.asStateFlow()
 
+    @Volatile
+    var activeHttpPort: Int = 10809
+
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     fun updateTelemetry(transform: (TelemetrySnapshot) -> TelemetrySnapshot) {

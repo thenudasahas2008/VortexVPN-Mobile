@@ -24,6 +24,7 @@ import com.zyrox.vortexvpn.data.AppSettings
 import com.zyrox.vortexvpn.data.ConnectionPhase
 import com.zyrox.vortexvpn.data.DnsPreset
 import com.zyrox.vortexvpn.data.ProfileStore
+import com.zyrox.vortexvpn.data.ProtocolKind
 import com.zyrox.vortexvpn.data.TelemetrySnapshot
 import com.zyrox.vortexvpn.data.VpnProfile
 import hev.htproxy.TProxyService
@@ -35,10 +36,13 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import libv2ray.CoreCallbackHandler
 import libv2ray.CoreController
 import libv2ray.Libv2ray
 import java.io.File
+import java.net.ServerSocket
 import java.util.Locale
 
 class VortexVpnService : VpnService() {
@@ -72,11 +76,19 @@ class VortexVpnService : VpnService() {
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val tunnelMutex = Mutex()
+    private var connectJob: Job? = null
     private var monitorJob: Job? = null
     private var tunFd: ParcelFileDescriptor? = null
     private var coreController: CoreController? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    @Volatile
+    private var sessionBaseUpBytes = 0L
+
+    @Volatile
+    private var sessionBaseDownBytes = 0L
 
     @Volatile
     private var userRequestedDisconnect = false
@@ -96,6 +108,10 @@ class VortexVpnService : VpnService() {
         when (intent?.action) {
             ACTION_DISCONNECT -> {
                 userRequestedDisconnect = true
+                connectJob?.cancel()
+                connectJob = null
+                sessionBaseUpBytes = 0L
+                sessionBaseDownBytes = 0L
                 VpnRuntimeState.addLog("Disconnect requested inside VortexVPN")
                 serviceScope.launch {
                     stopTunnelAndSelf()
@@ -106,8 +122,11 @@ class VortexVpnService : VpnService() {
                 userRequestedDisconnect = false
                 val requestedId = intent?.getStringExtra(EXTRA_PROFILE_ID)
                 promoteForeground("Starting VortexVPN Shield...", "Preparing encrypted tunnel")
-                serviceScope.launch {
-                    startTunnel(requestedId)
+                connectJob?.cancel()
+                sessionBaseUpBytes = 0L
+                sessionBaseDownBytes = 0L
+                connectJob = serviceScope.launch {
+                    startTunnel(requestedId, resetTotals = true)
                 }
                 return START_STICKY
             }
@@ -142,7 +161,8 @@ class VortexVpnService : VpnService() {
         super.onDestroy()
     }
 
-    private suspend fun startTunnel(requestedProfileId: String?) {
+    private suspend fun startTunnel(requestedProfileId: String?, resetTotals: Boolean = false) = tunnelMutex.withLock {
+        if (userRequestedDisconnect) return@withLock
         val store = ProfileStore(applicationContext)
         val settings = store.loadSettings()
         val profiles = store.loadProfiles()
@@ -157,31 +177,38 @@ class VortexVpnService : VpnService() {
                     lastError = "No server config selected"
                 )
             }
-            stopTunnelAndSelf()
-            return
+            stopTunnelLocked()
+            return@withLock
         }
 
         // Tear down prior session handles cleanly without stopping the foreground service
         tearDownCoreAndTunOnly()
 
+        val socksPort = pickFreeLocalPort(settings.socksPort)
+        val httpPort = pickFreeLocalPort(settings.httpPort, exclude = socksPort)
+        val effectiveSettings = settings.copy(socksPort = socksPort, httpPort = httpPort)
+        VpnRuntimeState.activeHttpPort = httpPort
+
         activeProfile = profile
-        activeSettings = settings
-        VpnRuntimeState.resetChart()
+        activeSettings = effectiveSettings
+        if (resetTotals) {
+            VpnRuntimeState.resetChart()
+        }
         VpnRuntimeState.updateTelemetry {
             it.copy(
-                phase = ConnectionPhase.CONNECTING,
+                phase = if (resetTotals) ConnectionPhase.CONNECTING else ConnectionPhase.RECONNECTING,
                 profileId = profile.id,
                 profileName = profile.name,
                 protocol = profile.protocol.label,
                 upBps = 0L,
                 downBps = 0L,
-                totalUpBytes = 0L,
-                totalDownBytes = 0L,
-                pingMs = null,
-                exitIp = null,
+                totalUpBytes = if (resetTotals) 0L else it.totalUpBytes,
+                totalDownBytes = if (resetTotals) 0L else it.totalDownBytes,
+                pingMs = if (resetTotals) null else it.pingMs,
+                exitIp = if (resetTotals) null else it.exitIp,
                 tunnelWarning = null,
                 lastError = null,
-                networkTransitionsSurvived = 0,
+                networkTransitionsSurvived = if (resetTotals) 0 else it.networkTransitionsSurvived,
                 underlyingNetworkLabel = detectActiveNetworkLabel()
             )
         }
@@ -196,13 +223,17 @@ class VortexVpnService : VpnService() {
             val envDir = File(filesDir, "xray_env").apply { mkdirs() }
             Libv2ray.initCoreEnv(envDir.absolutePath, "")
 
-            val xrayJson = XrayConfigBuilder.buildConfig(profile, settings)
+            val xrayJson = XrayConfigBuilder.buildConfig(profile, effectiveSettings)
             File(envDir, "active_xray.json").writeText(xrayJson, Charsets.UTF_8)
 
-            val mtu = settings.mtu.coerceIn(1280, 9000)
-            val dnsIp = if (settings.dnsPreset == DnsPreset.CUSTOM) {
-                settings.customDns.trim().takeIf { it.isNotEmpty() } ?: "1.1.1.1"
-            } else settings.dnsPreset.ip
+            val mtu = if (profile.protocol == ProtocolKind.WIREGUARD) {
+                effectiveSettings.mtu.coerceIn(1280, 1420)
+            } else {
+                effectiveSettings.mtu.coerceIn(1280, 9000)
+            }
+            val dnsIp = if (effectiveSettings.dnsPreset == DnsPreset.CUSTOM) {
+                effectiveSettings.customDns.trim().takeIf { it.isNotEmpty() } ?: "1.1.1.1"
+            } else effectiveSettings.dnsPreset.ip
 
             val builder = Builder()
                 .setSession("VortexVPN • ${profile.name}")
@@ -245,7 +276,7 @@ class VortexVpnService : VpnService() {
                   ipv4: 10.10.10.1
                   ipv6: 'fd00::1'
                 socks5:
-                  port: ${settings.socksPort}
+                  port: ${effectiveSettings.socksPort}
                   address: 127.0.0.1
                   udp: 'udp'
                 misc:
@@ -269,14 +300,14 @@ class VortexVpnService : VpnService() {
             VpnRuntimeState.updateTelemetry {
                 it.copy(
                     phase = ConnectionPhase.CONNECTED,
-                    connectedSinceEpochMs = connectedAt,
+                    connectedSinceEpochMs = it.connectedSinceEpochMs ?: connectedAt,
                     lastError = null
                 )
             }
-            VpnRuntimeState.addLog("Tunnel connected & call-resilient shield active")
+            VpnRuntimeState.addLog("Tunnel connected & call-resilient shield active (SOCKS ${effectiveSettings.socksPort})")
             promoteForeground("VortexVPN • Protected", "${profile.name} • Tap to open")
 
-            launchTelemetryLoops(controller, profile, settings)
+            launchTelemetryLoops(controller, profile, effectiveSettings)
         }.onFailure { err ->
             val msg = err.message ?: "Tunnel startup error"
             VpnRuntimeState.addLog("Connect failed: $msg")
@@ -287,7 +318,7 @@ class VortexVpnService : VpnService() {
                     connectedSinceEpochMs = null
                 )
             }
-            stopTunnelAndSelf()
+            stopTunnelLocked()
         }
     }
 
@@ -312,6 +343,8 @@ class VortexVpnService : VpnService() {
             var prevRx = 0L
             var prevTimeMs = System.currentTimeMillis()
             var tick = 0
+            val baseTx = sessionBaseUpBytes
+            val baseRx = sessionBaseDownBytes
 
             while (isActive && !userRequestedDisconnect) {
                 delay(1000)
@@ -327,9 +360,13 @@ class VortexVpnService : VpnService() {
                             downBps = 0L
                         )
                     }
+                    sessionBaseUpBytes = baseTx + prevTx
+                    sessionBaseDownBytes = baseRx + prevRx
                     delay(1200)
                     if (!userRequestedDisconnect) {
-                        startTunnel(profile.id)
+                        serviceScope.launch {
+                            startTunnel(profile.id, resetTotals = false)
+                        }
                     }
                     break
                 }
@@ -354,8 +391,8 @@ class VortexVpnService : VpnService() {
                         it.copy(
                             upBps = upBps,
                             downBps = downBps,
-                            totalUpBytes = txBytes,
-                            totalDownBytes = rxBytes
+                            totalUpBytes = baseTx + txBytes,
+                            totalDownBytes = baseRx + rxBytes
                         )
                     }
 
@@ -465,7 +502,11 @@ class VortexVpnService : VpnService() {
         tunFd = null
     }
 
-    private fun stopTunnelAndSelf() {
+    private suspend fun stopTunnelAndSelf() = tunnelMutex.withLock {
+        stopTunnelLocked()
+    }
+
+    private fun stopTunnelLocked() {
         unregisterNetworkCallback()
         tearDownCoreAndTunOnly()
         releaseWakeLock()
@@ -479,6 +520,22 @@ class VortexVpnService : VpnService() {
             stopForeground(true)
         }
         stopSelf()
+    }
+
+    private fun pickFreeLocalPort(preferred: Int, exclude: Int? = null): Int {
+        if (preferred > 0 && preferred != exclude) {
+            val ok = runCatching {
+                ServerSocket(preferred).use { true }
+            }.getOrDefault(false)
+            if (ok) return preferred
+        }
+        repeat(4) {
+            val chosen = runCatching {
+                ServerSocket(0).use { it.localPort }
+            }.getOrNull()
+            if (chosen != null && chosen != exclude) return chosen
+        }
+        return preferred
     }
 
     private fun acquireWakeLock() {
