@@ -9,6 +9,7 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -71,6 +72,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.zyrox.vortexvpn.core.AppUpdateManager
 import com.zyrox.vortexvpn.ui.ConfigsScreen
 import com.zyrox.vortexvpn.ui.DashboardScreen
 import com.zyrox.vortexvpn.ui.ImportConfigDialog
@@ -86,6 +88,22 @@ private data class NavTab(val label: String, val icon: ImageVector)
 
 class MainActivity : ComponentActivity() {
     private val viewModel: VortexViewModel by viewModels()
+    private var batteryPromptOpenedAtMs = 0L
+
+    private val batteryPromptLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val elapsedMs = SystemClock.elapsedRealtime() - batteryPromptOpenedAtMs
+        val granted = viewModel.refreshBatteryOptimizationState()
+        if (granted) {
+            viewModel.notifyMessage("Unrestricted background & call shield enabled ✓")
+        } else if (elapsedMs < 900L) {
+            // OEM ROM suppressed the direct battery popup; open App Info / Battery settings directly
+            openFallbackBatterySettings()
+        } else {
+            viewModel.notifyMessage("Tip: Set Battery usage to 'Unrestricted' for VortexVPN")
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -100,15 +118,47 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        viewModel.onAppResumed()
+    }
+
     @SuppressLint("BatteryLife")
     private fun openBatteryExemptionPrompt() {
+        if (viewModel.refreshBatteryOptimizationState()) {
+            viewModel.notifyMessage("Background & call shield is already Unrestricted ✓")
+            return
+        }
+        batteryPromptOpenedAtMs = SystemClock.elapsedRealtime()
         runCatching {
             val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
                 data = Uri.parse("package:$packageName")
             }
-            startActivity(intent)
+            batteryPromptLauncher.launch(intent)
         }.onFailure {
-            runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+            openFallbackBatterySettings()
+        }
+    }
+
+    private fun openFallbackBatterySettings() {
+        val openedAppDetails = runCatching {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+            )
+            true
+        }.getOrDefault(false)
+
+        if (openedAppDetails) {
+            viewModel.notifyMessage("Tap Battery -> 'Unrestricted' (or 'No restrictions'), then come back")
+        } else {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                viewModel.notifyMessage("Find VortexVPN -> select 'Don't optimize' / 'Unrestricted'")
+            }.onFailure {
+                viewModel.notifyMessage("Open Phone Settings -> Apps -> VortexVPN -> Battery -> Unrestricted")
+            }
         }
     }
 }
@@ -126,6 +176,8 @@ private fun VortexMobileRoot(
     val updateInfo by vm.updateInfo.collectAsState()
     val isDownloadingUpdate by vm.isDownloadingUpdate.collectAsState()
     val updateDownloadPct by vm.updateDownloadPct.collectAsState()
+    val updateProgress by vm.updateProgress.collectAsState()
+    val awaitingInstallPermission by vm.awaitingInstallPermission.collectAsState()
 
     var currentTab by remember { mutableIntStateOf(0) }
     var pendingConnectProfileId by remember { mutableStateOf<String?>(null) }
@@ -215,7 +267,7 @@ private fun VortexMobileRoot(
                             .background(VortexColors.Cyan.copy(alpha = 0.14f))
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
-                        Text("v1.0.3", color = VortexColors.Cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text("v${vm.getCurrentVersionName()}", color = VortexColors.Cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
                 }
                 Text(
@@ -302,6 +354,7 @@ private fun VortexMobileRoot(
 
     if (showUpdateDialog && updateInfo?.updateAvailable == true) {
         val info = updateInfo!!
+        val sizeSuffix = info.apkSizeBytes.takeIf { it > 0L }?.let { " (${AppUpdateManager.formatAdaptiveSize(it)})" }.orEmpty()
         AlertDialog(
             onDismissRequest = { if (!isDownloadingUpdate) vm.dismissUpdateDialog() },
             containerColor = VortexColors.BgCard,
@@ -315,7 +368,7 @@ private fun VortexMobileRoot(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "A new mobile update is ready (current v${info.currentVersion}).",
+                        "A new mobile update$sizeSuffix is ready (current v${info.currentVersion}).",
                         color = VortexColors.TextSecondary,
                         fontSize = 12.5.sp
                     )
@@ -332,13 +385,28 @@ private fun VortexMobileRoot(
                         }
                     }
                     if (isDownloadingUpdate) {
+                        val prog = updateProgress
                         LinearProgressIndicator(
                             progress = { (updateDownloadPct / 100f).coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
                             color = VortexColors.Cyan,
                             trackColor = VortexColors.BgInput
                         )
-                        Text("Downloading APK... $updateDownloadPct%", color = VortexColors.Cyan, fontSize = 11.5.sp)
+                        val progressLine = if (prog != null && prog.downloadedBytes > 0L) {
+                            val dlStr = AppUpdateManager.formatAdaptiveSize(prog.downloadedBytes)
+                            val totStr = if (prog.totalBytes > 0L) " / ${AppUpdateManager.formatAdaptiveSize(prog.totalBytes)}" else ""
+                            val spdStr = if (prog.speedBytesPerSec > 0L) " • ${AppUpdateManager.formatAdaptiveSize(prog.speedBytesPerSec)}/s" else ""
+                            "Downloading APK... $updateDownloadPct% ($dlStr$totStr$spdStr)"
+                        } else {
+                            "Downloading APK... $updateDownloadPct%"
+                        }
+                        Text(progressLine, color = VortexColors.Cyan, fontSize = 11.5.sp)
+                    } else if (awaitingInstallPermission) {
+                        Text(
+                            "Allow 'Install unknown apps' for VortexVPN in Settings — the installer will open automatically when you return.",
+                            color = VortexColors.Amber,
+                            fontSize = 11.5.sp
+                        )
                     }
                 }
             },
@@ -348,7 +416,12 @@ private fun VortexMobileRoot(
                     enabled = !isDownloadingUpdate,
                     colors = ButtonDefaults.buttonColors(containerColor = VortexColors.Emerald, contentColor = Color(0xFF031A11))
                 ) {
-                    Text(if (isDownloadingUpdate) "Downloading..." else "Download & Install", fontWeight = FontWeight.Bold)
+                    val btnLabel = when {
+                        isDownloadingUpdate -> "Downloading..."
+                        awaitingInstallPermission -> "Install Ready Update"
+                        else -> "Download & Install"
+                    }
+                    Text(btnLabel, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {

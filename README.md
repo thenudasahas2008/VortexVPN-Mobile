@@ -4,7 +4,7 @@
 
 ## Download & Install (Android 10+)
 1. Go to the **[Latest Releases Page](https://github.com/thenudasahas2008/VortexVPN-Mobile/releases/latest)**.
-2. Download **`VortexVPN-v1.0.3.apk`** on your phone.
+2. Download **`VortexVPN-v1.0.4.apk`** on your phone.
 3. Open the downloaded `.apk` (enable **Install unknown apps** if prompted by Android).
 4. Grant VPN connection permission when tapping **CONNECT**, and tap **Allow** on the **Unrestricted Background Battery** banner for maximum resilience across phone calls and Recents swipes.
 

@@ -2,6 +2,8 @@ package com.zyrox.vortexvpn.core
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.SystemClock
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -15,14 +17,29 @@ import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
+import java.util.Locale
 
 data class MobileUpdateInfo(
     val currentVersion: String,
     val latestVersion: String?,
     val apkDownloadUrl: String?,
+    val apkSizeBytes: Long = 0L,
     val releaseNotes: String?,
     val updateAvailable: Boolean
 )
+
+data class ApkDownloadProgress(
+    val percent: Int,
+    val downloadedBytes: Long,
+    val totalBytes: Long,
+    val speedBytesPerSec: Long
+)
+
+sealed interface InstallLaunchOutcome {
+    data object Launched : InstallLaunchOutcome
+    data object NeedsUnknownSourcesPermission : InstallLaunchOutcome
+    data class Failed(val message: String) : InstallLaunchOutcome
+}
 
 object AppUpdateManager {
     private const val REPO_LATEST_API =
@@ -63,35 +80,70 @@ object AppUpdateManager {
                 ?: error("Release tag missing")
             val latestVer = tag.trimStart('v', 'V')
             val notes = obj["body"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-            val apkUrl = obj["assets"]?.jsonArray?.firstNotNullOfOrNull { el ->
+            val asset = obj["assets"]?.jsonArray?.firstNotNullOfOrNull { el ->
                 val a = el.jsonObject
                 val name = a["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                if (name.endsWith(".apk", ignoreCase = true)) {
-                    a["browser_download_url"]?.jsonPrimitive?.contentOrNull
-                } else null
+                if (name.endsWith(".apk", ignoreCase = true)) a else null
             }
+            val apkUrl = asset?.get("browser_download_url")?.jsonPrimitive?.contentOrNull
+            val apkSize = asset?.get("size")?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
             val avail = !apkUrl.isNullOrBlank() && isNewerVersion(latestVer, currentVersion)
             MobileUpdateInfo(
                 currentVersion = currentVersion,
                 latestVersion = latestVer,
                 apkDownloadUrl = apkUrl,
+                apkSizeBytes = apkSize,
                 releaseNotes = notes,
                 updateAvailable = avail
             )
         }
     }
 
+    fun formatAdaptiveSize(bytes: Long): String = when {
+        bytes < 1024L -> "${bytes.coerceAtLeast(0L)} B"
+        bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+        bytes < 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
+        else -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+    }
+
+    fun isValidApkFile(file: File, expectedBytes: Long = 0L): Boolean {
+        if (!file.exists() || file.length() < 100_000L) return false
+        if (expectedBytes > 0L && file.length() != expectedBytes) return false
+        val header = runCatching {
+            file.inputStream().use { ins ->
+                val b = ByteArray(2)
+                if (ins.read(b) == 2) b else null
+            }
+        }.getOrNull() ?: return false
+        return header[0] == 0x50.toByte() && header[1] == 0x4B.toByte()
+    }
+
     suspend fun downloadApk(
         context: Context,
         downloadUrl: String,
+        targetVersion: String?,
+        expectedSizeBytes: Long,
         viaVpn: Boolean,
         httpPort: Int,
-        onProgress: (Int) -> Unit
+        onProgress: (ApkDownloadProgress) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            val outFile = File(updatesDir, "VortexVPN-update.apk")
-            if (outFile.exists()) outFile.delete()
+            val safeVer = (targetVersion ?: "latest").replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val outFile = File(updatesDir, "VortexVPN-$safeVer.apk")
+
+            if (isValidApkFile(outFile, expectedSizeBytes)) {
+                val cachedSize = outFile.length()
+                onProgress(ApkDownloadProgress(100, cachedSize, cachedSize, 0L))
+                return@runCatching outFile
+            }
+
+            // Clean stale updates & temp files before fetching
+            updatesDir.listFiles()?.forEach { f ->
+                if (f.name != outFile.name) f.delete()
+            }
+            val tmpFile = File(updatesDir, "${outFile.name}.tmp")
+            if (tmpFile.exists()) tmpFile.delete()
 
             val proxy = if (viaVpn) Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", httpPort)) else Proxy.NO_PROXY
             val conn = runCatching { openUrl(downloadUrl, proxy, 30000) }
@@ -104,63 +156,83 @@ object AppUpdateManager {
                 error("Download failed (HTTP $code)")
             }
 
-            val total = conn.contentLengthLong
+            val total = conn.contentLengthLong.takeIf { it > 0L } ?: expectedSizeBytes
             var readSoFar = 0L
+            val startMs = SystemClock.elapsedRealtime()
+            var lastEmitMs = 0L
             conn.inputStream.use { input ->
-                outFile.outputStream().use { out ->
+                tmpFile.outputStream().use { out ->
                     val buf = ByteArray(64 * 1024)
                     while (true) {
                         val n = input.read(buf)
                         if (n <= 0) break
                         out.write(buf, 0, n)
                         readSoFar += n
-                        if (total > 0) {
-                            onProgress(((readSoFar * 100L) / total).toInt().coerceIn(0, 100))
+                        val nowMs = SystemClock.elapsedRealtime()
+                        if (nowMs - lastEmitMs >= 120L) {
+                            lastEmitMs = nowMs
+                            val elapsedSec = ((nowMs - startMs).coerceAtLeast(100L)) / 1000.0
+                            val speed = (readSoFar / elapsedSec).toLong()
+                            val pct = if (total > 0L) ((readSoFar * 100L) / total).toInt().coerceIn(0, 99) else 0
+                            onProgress(ApkDownloadProgress(pct, readSoFar, total, speed))
                         }
                     }
                 }
             }
             conn.disconnect()
 
-            if (!outFile.exists() || outFile.length() < 1024L) {
-                error("Downloaded APK file is incomplete")
+            if (!isValidApkFile(tmpFile)) {
+                tmpFile.delete()
+                error("Downloaded file is incomplete or not a valid Android APK")
             }
-            val header = outFile.inputStream().use { ins ->
-                val b = ByteArray(2)
-                ins.read(b)
-                b
+            if (outFile.exists()) outFile.delete()
+            if (!tmpFile.renameTo(outFile)) {
+                tmpFile.copyTo(outFile, overwrite = true)
+                tmpFile.delete()
             }
-            if (header[0] != 0x50.toByte() || header[1] != 0x4B.toByte()) {
-                error("Downloaded file is not a valid Android APK")
-            }
-            onProgress(100)
+            val finalSize = outFile.length()
+            val elapsedSec = ((SystemClock.elapsedRealtime() - startMs).coerceAtLeast(100L)) / 1000.0
+            onProgress(ApkDownloadProgress(100, finalSize, finalSize, (finalSize / elapsedSec).toLong()))
             outFile
         }
     }
 
-    fun launchApkInstaller(context: Context, apkFile: File): Result<Unit> = runCatching {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+    fun tryLaunchApkInstaller(context: Context, apkFile: File): InstallLaunchOutcome {
+        if (!apkFile.exists()) {
+            return InstallLaunchOutcome.Failed("Update APK missing — please tap Download & Install again")
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !context.packageManager.canRequestPackageInstalls()
         ) {
-            val permIntent = Intent(
-                android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                android.net.Uri.parse("package:${context.packageName}")
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return runCatching {
+                val permIntent = Intent(
+                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    android.net.Uri.parse("package:${context.packageName}")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(permIntent)
+                InstallLaunchOutcome.NeedsUnknownSourcesPermission
+            }.getOrElse { err ->
+                InstallLaunchOutcome.Failed("Open Settings -> Install unknown apps -> Allow VortexVPN (${err.message})")
             }
-            context.startActivity(permIntent)
-            error("Please allow 'Install unknown apps' for VortexVPN, then tap Download & Install again")
         }
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            apkFile
-        )
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        return runCatching {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+            }
+            context.startActivity(intent)
+            InstallLaunchOutcome.Launched
+        }.getOrElse { err ->
+            InstallLaunchOutcome.Failed(err.message ?: "Could not launch Android package installer")
         }
-        context.startActivity(intent)
     }
 
     private fun openUrl(urlStr: String, proxy: Proxy, timeoutMs: Int): HttpURLConnection {

@@ -8,7 +8,9 @@ import android.os.Build
 import android.os.PowerManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.zyrox.vortexvpn.core.ApkDownloadProgress
 import com.zyrox.vortexvpn.core.AppUpdateManager
+import com.zyrox.vortexvpn.core.InstallLaunchOutcome
 import com.zyrox.vortexvpn.core.MobileUpdateInfo
 import com.zyrox.vortexvpn.core.SpeedTestEngine
 import com.zyrox.vortexvpn.core.UriParser
@@ -28,6 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class VortexViewModel(app: Application) : AndroidViewModel(app) {
     private val store = ProfileStore(app)
@@ -73,6 +76,17 @@ class VortexViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _updateDownloadPct = MutableStateFlow(0)
     val updateDownloadPct: StateFlow<Int> = _updateDownloadPct.asStateFlow()
+
+    private val _updateProgress = MutableStateFlow<ApkDownloadProgress?>(null)
+    val updateProgress: StateFlow<ApkDownloadProgress?> = _updateProgress.asStateFlow()
+
+    private val _awaitingInstallPermission = MutableStateFlow(false)
+    val awaitingInstallPermission: StateFlow<Boolean> = _awaitingInstallPermission.asStateFlow()
+
+    private val _batteryOptimizationIgnored = MutableStateFlow(isBatteryOptimizationIgnored())
+    val batteryOptimizationIgnored: StateFlow<Boolean> = _batteryOptimizationIgnored.asStateFlow()
+
+    private var pendingInstallApk: File? = null
 
     init {
         VpnRuntimeState.setSpeedTests(store.loadSpeedTests())
@@ -131,30 +145,82 @@ class VortexViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun downloadAndInstallUpdate() {
-        val url = _updateInfo.value?.apkDownloadUrl ?: return
+        val info = _updateInfo.value ?: return
+        val url = info.apkDownloadUrl ?: return
         if (_isDownloadingUpdate.value) return
+
+        val readyApk = pendingInstallApk
+        if (readyApk != null && AppUpdateManager.isValidApkFile(readyApk, info.apkSizeBytes)) {
+            handleInstallOutcome(readyApk)
+            return
+        }
+
         _isDownloadingUpdate.value = true
         _updateDownloadPct.value = 0
+        _updateProgress.value = ApkDownloadProgress(0, 0L, info.apkSizeBytes, 0L)
+        _awaitingInstallPermission.value = false
         viewModelScope.launch {
             val viaVpn = telemetry.value.phase == ConnectionPhase.CONNECTED
             val res = AppUpdateManager.downloadApk(
                 context = getApplication(),
                 downloadUrl = url,
+                targetVersion = info.latestVersion,
+                expectedSizeBytes = info.apkSizeBytes,
                 viaVpn = viaVpn,
                 httpPort = effectiveHttpPort(),
-                onProgress = { pct -> _updateDownloadPct.value = pct }
+                onProgress = { prog ->
+                    _updateDownloadPct.value = prog.percent
+                    _updateProgress.value = prog
+                }
             )
             _isDownloadingUpdate.value = false
             res.onSuccess { file ->
-                AppUpdateManager.launchApkInstaller(getApplication(), file).onSuccess {
-                    _showUpdateDialog.value = false
-                }.onFailure { err ->
-                    showMessage(err.message ?: "Installer launch failed")
-                }
+                pendingInstallApk = file
+                handleInstallOutcome(file)
             }.onFailure { err ->
+                _updateProgress.value = null
                 showMessage("Update download failed: ${err.message}")
             }
         }
+    }
+
+    private fun handleInstallOutcome(apkFile: File) {
+        when (val outcome = AppUpdateManager.tryLaunchApkInstaller(getApplication(), apkFile)) {
+            InstallLaunchOutcome.Launched -> {
+                _awaitingInstallPermission.value = false
+                _showUpdateDialog.value = false
+            }
+            InstallLaunchOutcome.NeedsUnknownSourcesPermission -> {
+                _awaitingInstallPermission.value = true
+                showMessage("Enable 'Allow from this source' — VortexVPN will auto-open installer when you return")
+            }
+            is InstallLaunchOutcome.Failed -> {
+                _awaitingInstallPermission.value = false
+                showMessage(outcome.message)
+            }
+        }
+    }
+
+    fun onAppResumed() {
+        refreshBatteryOptimizationState()
+        val pending = pendingInstallApk
+        if (_awaitingInstallPermission.value && pending != null && pending.exists()) {
+            val canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                getApplication<Application>().packageManager.canRequestPackageInstalls()
+            if (canInstall) {
+                handleInstallOutcome(pending)
+            }
+        }
+    }
+
+    fun refreshBatteryOptimizationState(): Boolean {
+        val ignored = isBatteryOptimizationIgnored()
+        _batteryOptimizationIgnored.value = ignored
+        return ignored
+    }
+
+    fun notifyMessage(msg: String) {
+        showMessage(msg)
     }
 
     fun clearToast() {

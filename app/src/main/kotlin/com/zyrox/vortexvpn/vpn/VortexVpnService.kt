@@ -140,6 +140,10 @@ class VortexVpnService : VpnService() {
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
         VpnRuntimeState.addLog("App cleared from Recents — VPN tunnel remains active")
+        if (!userRequestedDisconnect && (coreController?.isRunning == true || tunFd != null)) {
+            val name = activeProfile?.name ?: "Shield"
+            promoteForeground("VortexVPN • $name", "Tunnel locked across Recents & calls")
+        }
         super.onTaskRemoved(rootIntent)
     }
 
@@ -445,7 +449,7 @@ class VortexVpnService : VpnService() {
                     )
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
-                    runCatching { setUnderlyingNetworks(arrayOf(network)) }
+                    runCatching { setUnderlyingNetworks(null) }
                 }
             }
 
@@ -603,6 +607,7 @@ class VortexVpnService : VpnService() {
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(Notification.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {

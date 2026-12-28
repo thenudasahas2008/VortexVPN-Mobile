@@ -80,6 +80,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.zyrox.vortexvpn.core.AppUpdateManager
 import com.zyrox.vortexvpn.data.AppSettings
 import com.zyrox.vortexvpn.data.ConnectionPhase
 import com.zyrox.vortexvpn.data.DnsPreset
@@ -100,6 +101,7 @@ fun DashboardScreen(
     val profiles by vm.profiles.collectAsState()
     val settings by vm.settings.collectAsState()
     val samples by vm.chartSamples.collectAsState()
+    val batteryIgnored by vm.batteryOptimizationIgnored.collectAsState()
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(telemetry.connectedSinceEpochMs) {
@@ -121,7 +123,7 @@ fun DashboardScreen(
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (!vm.isBatteryOptimizationIgnored()) {
+        if (!batteryIgnored) {
             item {
                 VortexCard(borderColor = VortexColors.Amber.copy(alpha = 0.55f)) {
                     Row(
@@ -945,6 +947,9 @@ fun SettingsScreen(
     val isCheckingUpdates by vm.isCheckingUpdates.collectAsState()
     val isDownloadingUpdate by vm.isDownloadingUpdate.collectAsState()
     val updateDownloadPct by vm.updateDownloadPct.collectAsState()
+    val updateProgress by vm.updateProgress.collectAsState()
+    val awaitingInstallPermission by vm.awaitingInstallPermission.collectAsState()
+    val batteryIgnored by vm.batteryOptimizationIgnored.collectAsState()
     var draft by remember(saved) { mutableStateOf(saved) }
     var mtuText by remember(saved.mtu) { mutableStateOf(saved.mtu.toString()) }
     var priorityText by remember(saved.priorityVpnDomains) { mutableStateOf(saved.priorityVpnDomains.joinToString("\n")) }
@@ -962,13 +967,30 @@ fun SettingsScreen(
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("App Updates (GitHub Releases)", color = VortexColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 val verStr = vm.getCurrentVersionName()
+                val sizeTag = updateInfo?.apkSizeBytes?.takeIf { it > 0L }?.let { " (${AppUpdateManager.formatAdaptiveSize(it)})" }.orEmpty()
+                val prog = updateProgress
                 val statusText = when {
+                    isDownloadingUpdate && prog != null && prog.downloadedBytes > 0L -> {
+                        val dlStr = AppUpdateManager.formatAdaptiveSize(prog.downloadedBytes)
+                        val totStr = if (prog.totalBytes > 0L) " / ${AppUpdateManager.formatAdaptiveSize(prog.totalBytes)}" else ""
+                        val spdStr = if (prog.speedBytesPerSec > 0L) " • ${AppUpdateManager.formatAdaptiveSize(prog.speedBytesPerSec)}/s" else ""
+                        "Downloading APK... $updateDownloadPct% ($dlStr$totStr$spdStr)"
+                    }
                     isDownloadingUpdate -> "Downloading APK... $updateDownloadPct%"
-                    updateInfo?.updateAvailable == true -> "New update v${updateInfo?.latestVersion} available (current v$verStr)"
+                    awaitingInstallPermission -> "Allow 'Install unknown apps' in Settings — installer will auto-open when you return"
+                    updateInfo?.updateAvailable == true -> "New update v${updateInfo?.latestVersion}$sizeTag available (current v$verStr)"
                     updateInfo != null -> "Up to date (v$verStr • latest GitHub v${updateInfo?.latestVersion ?: verStr})"
                     else -> "Installed v$verStr • Auto-checks thenudasahas2008/VortexVPN-Mobile"
                 }
-                Text(statusText, color = if (updateInfo?.updateAvailable == true) VortexColors.Emerald else VortexColors.TextSecondary, fontSize = 12.sp)
+                Text(
+                    statusText,
+                    color = when {
+                        awaitingInstallPermission -> VortexColors.Amber
+                        updateInfo?.updateAvailable == true -> VortexColors.Emerald
+                        else -> VortexColors.TextSecondary
+                    },
+                    fontSize = 12.sp
+                )
                 if (isDownloadingUpdate) {
                     LinearProgressIndicator(
                         progress = { (updateDownloadPct / 100f).coerceIn(0f, 1f) },
@@ -993,7 +1015,12 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = VortexColors.Emerald, contentColor = Color(0xFF031A11))
                         ) {
-                            Text(if (isDownloadingUpdate) "Downloading..." else "Download & Install", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            val btnText = when {
+                                isDownloadingUpdate -> "Downloading..."
+                                awaitingInstallPermission -> "Install Ready Update"
+                                else -> "Download & Install"
+                            }
+                            Text(btnText, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
                 }
@@ -1014,8 +1041,8 @@ fun SettingsScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = VortexColors.BgCardAlt)
                 ) {
                     Text(
-                        text = if (vm.isBatteryOptimizationIgnored()) "Battery Restriction: Unrestricted ✓" else "Allow Unrestricted Background Use",
-                        color = if (vm.isBatteryOptimizationIgnored()) VortexColors.Emerald else VortexColors.Amber,
+                        text = if (batteryIgnored) "Battery Restriction: Unrestricted ✓" else "Allow Unrestricted Background Use",
+                        color = if (batteryIgnored) VortexColors.Emerald else VortexColors.Amber,
                         fontSize = 12.sp
                     )
                 }
