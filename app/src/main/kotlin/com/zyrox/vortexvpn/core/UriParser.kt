@@ -176,15 +176,23 @@ object UriParser {
         val settings = ob["settings"] as? JsonObject ?: return "custom" to 443
         return when (protocol) {
             ProtocolKind.VLESS, ProtocolKind.VMESS -> {
-                val first = (settings["vnext"] as? JsonArray)?.firstOrNull() as? JsonObject
-                val addr = first?.get("address")?.jsonPrimitive?.contentOrNull ?: "custom"
-                val port = first?.get("port")?.jsonPrimitive?.intOrNull ?: 443
+                val vnext0 = (settings["vnext"] as? JsonArray)?.firstOrNull() as? JsonObject
+                val addr = vnext0?.get("address")?.jsonPrimitive?.contentOrNull
+                    ?: settings["address"]?.jsonPrimitive?.contentOrNull
+                    ?: "custom"
+                val port = vnext0?.get("port")?.jsonPrimitive?.intOrNull
+                    ?: settings["port"]?.jsonPrimitive?.intOrNull
+                    ?: 443
                 addr to port
             }
             ProtocolKind.TROJAN, ProtocolKind.SHADOWSOCKS -> {
-                val first = (settings["servers"] as? JsonArray)?.firstOrNull() as? JsonObject
-                val addr = first?.get("address")?.jsonPrimitive?.contentOrNull ?: "custom"
-                val port = first?.get("port")?.jsonPrimitive?.intOrNull ?: 443
+                val srv0 = (settings["servers"] as? JsonArray)?.firstOrNull() as? JsonObject
+                val addr = srv0?.get("address")?.jsonPrimitive?.contentOrNull
+                    ?: settings["address"]?.jsonPrimitive?.contentOrNull
+                    ?: "custom"
+                val port = srv0?.get("port")?.jsonPrimitive?.intOrNull
+                    ?: settings["port"]?.jsonPrimitive?.intOrNull
+                    ?: 443
                 addr to port
             }
             ProtocolKind.WIREGUARD -> {
@@ -224,19 +232,11 @@ object UriParser {
             put("tag", "proxy")
             put("protocol", "vless")
             put("settings", buildJsonObject {
-                put("vnext", buildJsonArray {
-                    add(buildJsonObject {
-                        put("address", server)
-                        put("port", port)
-                        put("users", buildJsonArray {
-                            add(buildJsonObject {
-                                put("id", uuid)
-                                put("encryption", encryption)
-                                if (flow != null) put("flow", flow)
-                            })
-                        })
-                    })
-                })
+                put("address", server)
+                put("port", port)
+                put("id", uuid)
+                put("encryption", encryption)
+                if (flow != null) put("flow", flow)
             })
             put("streamSettings", buildXrayStreamSettings(
                 network = transportKind,
@@ -308,19 +308,10 @@ object UriParser {
             put("tag", "proxy")
             put("protocol", "vmess")
             put("settings", buildJsonObject {
-                put("vnext", buildJsonArray {
-                    add(buildJsonObject {
-                        put("address", server)
-                        put("port", port)
-                        put("users", buildJsonArray {
-                            add(buildJsonObject {
-                                put("id", uuid)
-                                put("alterId", aid)
-                                put("security", scy)
-                            })
-                        })
-                    })
-                })
+                put("address", server)
+                put("port", port)
+                put("id", uuid)
+                put("security", scy)
             })
             put("streamSettings", buildXrayStreamSettings(
                 network = net,
@@ -380,13 +371,9 @@ object UriParser {
             put("tag", "proxy")
             put("protocol", "trojan")
             put("settings", buildJsonObject {
-                put("servers", buildJsonArray {
-                    add(buildJsonObject {
-                        put("address", server)
-                        put("port", port)
-                        put("password", password)
-                    })
-                })
+                put("address", server)
+                put("port", port)
+                put("password", password)
             })
             put("streamSettings", buildXrayStreamSettings(
                 network = transportKind,
@@ -458,14 +445,10 @@ object UriParser {
             put("tag", "proxy")
             put("protocol", "shadowsocks")
             put("settings", buildJsonObject {
-                put("servers", buildJsonArray {
-                    add(buildJsonObject {
-                        put("address", server)
-                        put("port", port)
-                        put("method", method)
-                        put("password", password)
-                    })
-                })
+                put("address", server)
+                put("port", port)
+                put("method", method)
+                put("password", password)
             })
             put("streamSettings", buildJsonObject {
                 put("network", "tcp")

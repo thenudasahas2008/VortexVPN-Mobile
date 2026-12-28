@@ -42,11 +42,13 @@ class UriParserAndConfigTest {
 
         val outbounds = root["outbounds"]!!.jsonArray
         val proxyOb = outbounds[0].jsonObject
-        val vnext0 = proxyOb["settings"]!!.jsonObject["vnext"]!!.jsonArray[0].jsonObject
-        assertEquals("139.162.57.154", vnext0["address"]!!.jsonPrimitive.content)
-        val user = vnext0["users"]!!.jsonArray[0].jsonObject
-        assertNull(user["flow"])
-        assertEquals("none", user["encryption"]!!.jsonPrimitive.content)
+        val vlessSettings = proxyOb["settings"]!!.jsonObject
+        assertFalse(vlessSettings.containsKey("vnext"))
+        assertFalse(vlessSettings.containsKey("users"))
+        assertEquals("139.162.57.154", vlessSettings["address"]!!.jsonPrimitive.content)
+        assertNull(vlessSettings["flow"])
+        assertEquals("none", vlessSettings["encryption"]!!.jsonPrimitive.content)
+        assertEquals("b831381d-6324-4d53-ad4f-8cda48b30811", vlessSettings["id"]!!.jsonPrimitive.content)
         assertTrue(outbounds.any { it.jsonObject["tag"]?.jsonPrimitive?.content == "dns-out" && it.jsonObject["protocol"]?.jsonPrimitive?.content == "dns" })
         val blockOb = outbounds.first { it.jsonObject["tag"]?.jsonPrimitive?.content == "block" }.jsonObject
         assertEquals("blackhole", blockOb["protocol"]!!.jsonPrimitive.content)

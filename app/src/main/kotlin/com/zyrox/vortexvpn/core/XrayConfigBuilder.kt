@@ -63,43 +63,101 @@ object XrayConfigBuilder {
             return JsonObject(rootMap)
         }
 
-        // Update server/port and strip invalid VLESS flow=none even on saved profiles
+        // Migrate legacy vnext/servers to Xray-core v26 flat settings (address/port/id/password directly inside settings)
         if (settingsObj != null) {
             when (profile.protocol) {
-                ProtocolKind.VLESS, ProtocolKind.VMESS -> {
-                    val vnext = (settingsObj["vnext"] as? JsonArray)?.mapIndexed { idx, el ->
-                        if (idx == 0 && el is JsonObject) {
-                            val nm = el.toMutableMap()
-                            if (dialHost.isNotEmpty() && dialHost != "custom") nm["address"] = JsonPrimitive(dialHost)
-                            if (profile.port > 0) nm["port"] = JsonPrimitive(profile.port)
-                            if (profile.protocol == ProtocolKind.VLESS) {
-                                val users = (nm["users"] as? JsonArray)?.mapIndexed { uIdx, uEl ->
-                                    if (uIdx == 0 && uEl is JsonObject) {
-                                        val um = uEl.toMutableMap()
-                                        if (um["encryption"] == null) um["encryption"] = JsonPrimitive("none")
-                                        val rawFlow = um["flow"]?.jsonPrimitive?.contentOrNull
-                                        val cleanFlow = UriParser.normalizeVlessFlow(rawFlow)
-                                        if (cleanFlow != null) um["flow"] = JsonPrimitive(cleanFlow) else um.remove("flow")
-                                        JsonObject(um)
-                                    } else uEl
-                                }
-                                if (users != null) nm["users"] = JsonArray(users)
-                            }
-                            JsonObject(nm)
-                        } else el
-                    }
-                    if (vnext != null) settingsObj["vnext"] = JsonArray(vnext)
+                ProtocolKind.VLESS -> {
+                    val vnext0 = (settingsObj["vnext"] as? JsonArray)?.firstOrNull() as? JsonObject
+                    val user0 = (vnext0?.get("users") as? JsonArray)?.firstOrNull() as? JsonObject
+                    val addr = dialHost.takeIf { it.isNotEmpty() && it != "custom" }
+                        ?: vnext0?.get("address")?.jsonPrimitive?.contentOrNull
+                        ?: settingsObj["address"]?.jsonPrimitive?.contentOrNull
+                        ?: ""
+                    val port = profile.port.takeIf { it > 0 }
+                        ?: vnext0?.get("port")?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                        ?: settingsObj["port"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                        ?: 443
+                    val id = user0?.get("id")?.jsonPrimitive?.contentOrNull
+                        ?: settingsObj["id"]?.jsonPrimitive?.contentOrNull
+                        ?: ""
+                    val enc = user0?.get("encryption")?.jsonPrimitive?.contentOrNull
+                        ?: settingsObj["encryption"]?.jsonPrimitive?.contentOrNull
+                        ?: "none"
+                    val rawFlow = user0?.get("flow")?.jsonPrimitive?.contentOrNull
+                        ?: settingsObj["flow"]?.jsonPrimitive?.contentOrNull
+                    val cleanFlow = UriParser.normalizeVlessFlow(rawFlow)
+                    settingsObj.remove("vnext")
+                    settingsObj.remove("users")
+                    settingsObj["address"] = JsonPrimitive(addr)
+                    settingsObj["port"] = JsonPrimitive(port)
+                    if (id.isNotEmpty()) settingsObj["id"] = JsonPrimitive(id)
+                    settingsObj["encryption"] = JsonPrimitive(enc)
+                    if (cleanFlow != null) settingsObj["flow"] = JsonPrimitive(cleanFlow) else settingsObj.remove("flow")
                 }
-                ProtocolKind.TROJAN, ProtocolKind.SHADOWSOCKS -> {
-                    val servers = (settingsObj["servers"] as? JsonArray)?.mapIndexed { idx, el ->
-                        if (idx == 0 && el is JsonObject) {
-                            val sm = el.toMutableMap()
-                            if (dialHost.isNotEmpty() && dialHost != "custom") sm["address"] = JsonPrimitive(dialHost)
-                            if (profile.port > 0) sm["port"] = JsonPrimitive(profile.port)
-                            JsonObject(sm)
-                        } else el
-                    }
-                    if (servers != null) settingsObj["servers"] = JsonArray(servers)
+                ProtocolKind.VMESS -> {
+                    val vnext0 = (settingsObj["vnext"] as? JsonArray)?.firstOrNull() as? JsonObject
+                    val user0 = (vnext0?.get("users") as? JsonArray)?.firstOrNull() as? JsonObject
+                    val addr = dialHost.takeIf { it.isNotEmpty() && it != "custom" }
+                        ?: vnext0?.get("address")?.jsonPrimitive?.contentOrNull
+                        ?: settingsObj["address"]?.jsonPrimitive?.contentOrNull
+                        ?: ""
+                    val port = profile.port.takeIf { it > 0 }
+                        ?: vnext0?.get("port")?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                        ?: settingsObj["port"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                        ?: 443
+                    val id = user0?.get("id")?.jsonPrimitive?.contentOrNull
+                        ?: settingsObj["id"]?.jsonPrimitive?.contentOrNull
+                        ?: ""
+                    val sec = user0?.get("security")?.jsonPrimitive?.contentOrNull
+                        ?: settingsObj["security"]?.jsonPrimitive?.contentOrNull
+                        ?: "auto"
+                    settingsObj.remove("vnext")
+                    settingsObj.remove("users")
+                    settingsObj.remove("alterId")
+                    settingsObj["address"] = JsonPrimitive(addr)
+                    settingsObj["port"] = JsonPrimitive(port)
+                    if (id.isNotEmpty()) settingsObj["id"] = JsonPrimitive(id)
+                    settingsObj["security"] = JsonPrimitive(sec)
+                }
+                ProtocolKind.TROJAN -> {
+                    val srv0 = (settingsObj["servers"] as? JsonArray)?.firstOrNull() as? JsonObject
+                    val addr = dialHost.takeIf { it.isNotEmpty() && it != "custom" }
+                        ?: srv0?.get("address")?.jsonPrimitive?.contentOrNull
+                        ?: settingsObj["address"]?.jsonPrimitive?.contentOrNull
+                        ?: ""
+                    val port = profile.port.takeIf { it > 0 }
+                        ?: srv0?.get("port")?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                        ?: settingsObj["port"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                        ?: 443
+                    val pwd = srv0?.get("password")?.jsonPrimitive?.contentOrNull
+                        ?: settingsObj["password"]?.jsonPrimitive?.contentOrNull
+                        ?: ""
+                    settingsObj.remove("servers")
+                    settingsObj["address"] = JsonPrimitive(addr)
+                    settingsObj["port"] = JsonPrimitive(port)
+                    if (pwd.isNotEmpty()) settingsObj["password"] = JsonPrimitive(pwd)
+                }
+                ProtocolKind.SHADOWSOCKS -> {
+                    val srv0 = (settingsObj["servers"] as? JsonArray)?.firstOrNull() as? JsonObject
+                    val addr = dialHost.takeIf { it.isNotEmpty() && it != "custom" }
+                        ?: srv0?.get("address")?.jsonPrimitive?.contentOrNull
+                        ?: settingsObj["address"]?.jsonPrimitive?.contentOrNull
+                        ?: ""
+                    val port = profile.port.takeIf { it > 0 }
+                        ?: srv0?.get("port")?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                        ?: settingsObj["port"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                        ?: 8388
+                    val method = srv0?.get("method")?.jsonPrimitive?.contentOrNull
+                        ?: settingsObj["method"]?.jsonPrimitive?.contentOrNull
+                        ?: ""
+                    val pwd = srv0?.get("password")?.jsonPrimitive?.contentOrNull
+                        ?: settingsObj["password"]?.jsonPrimitive?.contentOrNull
+                        ?: ""
+                    settingsObj.remove("servers")
+                    settingsObj["address"] = JsonPrimitive(addr)
+                    settingsObj["port"] = JsonPrimitive(port)
+                    if (method.isNotEmpty()) settingsObj["method"] = JsonPrimitive(method)
+                    if (pwd.isNotEmpty()) settingsObj["password"] = JsonPrimitive(pwd)
                 }
                 else -> {}
             }
@@ -214,21 +272,7 @@ object XrayConfigBuilder {
             (existingStream["network"]?.jsonPrimitive?.contentOrNull ?: "tcp").equals("tcp", ignoreCase = true) &&
             (existingSec == "tls" || isReality)
         if (!hasVlessFlow && profile.protocol == ProtocolKind.VLESS && settingsObj != null) {
-            val vnext = (settingsObj["vnext"] as? JsonArray)?.mapIndexed { idx, el ->
-                if (idx == 0 && el is JsonObject) {
-                    val nm = el.toMutableMap()
-                    val users = (nm["users"] as? JsonArray)?.mapIndexed { uIdx, uEl ->
-                        if (uIdx == 0 && uEl is JsonObject) {
-                            val um = uEl.toMutableMap()
-                            um.remove("flow")
-                            JsonObject(um)
-                        } else uEl
-                    }
-                    if (users != null) nm["users"] = JsonArray(users)
-                    JsonObject(nm)
-                } else el
-            }
-            if (vnext != null) settingsObj["vnext"] = JsonArray(vnext)
+            settingsObj.remove("flow")
             rootMap["settings"] = JsonObject(settingsObj)
         }
         if (settings.enableMux && !hasVlessFlow && profile.protocol != ProtocolKind.WIREGUARD) {

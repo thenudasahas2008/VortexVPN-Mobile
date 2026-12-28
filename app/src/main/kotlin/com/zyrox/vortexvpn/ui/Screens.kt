@@ -1050,7 +1050,7 @@ fun SettingsScreen(
         }
 
         VortexCard {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Speed, SNI & Shield Settings", color = VortexColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
 
                 SettingToggleRow("Optimize Web & Cloudflare (Block QUIC)", draft.optimizeWebQuic) {
@@ -1110,7 +1110,10 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = mtuText,
                     onValueChange = { mtuText = it.filter(Char::isDigit) },
-                    label = { Text("Virtual TUN MTU (1500 Recommended - Best Android Stability & Speed)") },
+                    label = { Text("Virtual TUN MTU") },
+                    supportingText = {
+                        Text("1500 recommended for best Android stability & speed", color = VortexColors.TextMuted, fontSize = 11.sp)
+                    },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
@@ -1120,7 +1123,10 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = priorityText,
                     onValueChange = { priorityText = it },
-                    label = { Text("Priority VPN Domains (Press Enter for new line - e.g. online-fix.me)") },
+                    label = { Text("Priority VPN Domains") },
+                    supportingText = {
+                        Text("One domain per line (e.g. online-fix.me)", color = VortexColors.TextMuted, fontSize = 11.sp)
+                    },
                     minLines = 3,
                     maxLines = 6,
                     modifier = Modifier.fillMaxWidth(),
@@ -1130,7 +1136,10 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = bypassText,
                     onValueChange = { bypassText = it },
-                    label = { Text("Direct Bypass Domains (Optional - Enter for new line)") },
+                    label = { Text("Direct Bypass Domains") },
+                    supportingText = {
+                        Text("Optional - one domain per line (leave empty for 0 normal data)", color = VortexColors.TextMuted, fontSize = 11.sp)
+                    },
                     minLines = 2,
                     maxLines = 5,
                     modifier = Modifier.fillMaxWidth(),

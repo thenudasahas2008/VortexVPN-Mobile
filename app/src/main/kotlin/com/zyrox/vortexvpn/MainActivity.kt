@@ -222,7 +222,8 @@ private fun VortexMobileRoot(
 
     LaunchedEffect(telemetry.lastError) {
         val err = telemetry.lastError?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
-        snackState.showSnackbar(err)
+        val shortMsg = if (err.length > 90) "Connect failed - check red notice or Monitor logs" else err
+        snackState.showSnackbar(shortMsg)
     }
 
     fun requestVpnConnect(profileId: String?) {
