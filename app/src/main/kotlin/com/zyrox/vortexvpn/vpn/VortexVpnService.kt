@@ -279,6 +279,11 @@ class VortexVpnService : VpnService() {
                 error("Tunnel core failed to open local proxy port$hint")
             }
 
+            val prepIntent = runCatching { prepare(this@VortexVpnService) }.getOrNull()
+            if (prepIntent != null) {
+                error("VPN permission not granted by Android yet - tap Connect again and press OK on VPN dialog")
+            }
+
             val initialMtu = if (profile.protocol == ProtocolKind.WIREGUARD) {
                 effectiveSettings.mtu.coerceIn(1280, 1420)
             } else {
@@ -288,47 +293,66 @@ class VortexVpnService : VpnService() {
                 effectiveSettings.customDns.trim().takeIf { it.isNotEmpty() } ?: "1.1.1.1"
             } else effectiveSettings.dnsPreset.ip
 
-            fun establishTun(tunMtu: Int): ParcelFileDescriptor? = runCatching {
-                val b = Builder()
-                    .setSession("VortexVPN • ${profile.name}")
-                    .setMtu(tunMtu)
-                    .addAddress("10.10.10.1", 30)
-                    .addRoute("0.0.0.0", 0)
-                    .addAddress("fd00::1", 126)
-                    .addRoute("::/0", 0)
-                    .addDnsServer(dnsIp)
-                if (dnsIp != "8.8.8.8") {
-                    b.addDnsServer("8.8.8.8")
+            var lastTunFailure: String? = null
+            fun establishTun(tunMtu: Int, includeIpv6: Boolean): ParcelFileDescriptor? {
+                return try {
+                    val b = Builder()
+                        .setSession("VortexVPN • ${profile.name}")
+                        .setMtu(tunMtu)
+                        .addAddress("10.10.10.1", 30)
+                        .addRoute("0.0.0.0", 0)
+                        .addDnsServer(dnsIp)
+                    if (includeIpv6) {
+                        b.addAddress("fd00::1", 126)
+                        b.addRoute("::/0", 0)
+                    }
+                    if (dnsIp != "8.8.8.8") {
+                        b.addDnsServer("8.8.8.8")
+                    }
+                    b.setBlocking(false)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        b.setMetered(false)
+                    }
+                    runCatching { b.addDisallowedApplication(packageName) }
+                        .onFailure { VpnRuntimeState.addLog("Warning: could not exclude self UID (${it.message})") }
+                    val fd = b.establish()
+                    if (fd == null) {
+                        lastTunFailure = "Builder.establish() returned null (mtu=$tunMtu, ipv6=$includeIpv6)"
+                    }
+                    fd
+                } catch (t: Throwable) {
+                    lastTunFailure = "${t::class.java.simpleName}: ${t.message}"
+                    VpnRuntimeState.addLog("TUN attempt failed (mtu=$tunMtu, ipv6=$includeIpv6): $lastTunFailure")
+                    null
                 }
-                b.setBlocking(false)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    b.setMetered(false)
-                }
-                runCatching { b.addDisallowedApplication(packageName) }
-                    .onFailure { VpnRuntimeState.addLog("Warning: could not exclude self UID (${it.message})") }
-                b.establish()
-            }.getOrNull()
+            }
 
             var mtu = initialMtu
-            var established = establishTun(mtu)
+            var usedIpv6 = true
+            var established = establishTun(mtu, includeIpv6 = true)
             if (established == null && mtu != 1500) {
-                VpnRuntimeState.addLog("MTU $mtu rejected by device kernel - falling back to 1500")
+                VpnRuntimeState.addLog("Retrying TUN with 1500 MTU...")
                 mtu = 1500
-                established = establishTun(1500)
+                established = establishTun(1500, includeIpv6 = true)
             }
             if (established == null) {
-                error("Android failed creating VPN interface (permission revoked or another VPN is active)")
+                VpnRuntimeState.addLog("Retrying TUN in IPv4-only mode (mtu=$mtu)...")
+                usedIpv6 = false
+                established = establishTun(mtu, includeIpv6 = false)
+            }
+            if (established == null) {
+                error("Android could not open VPN interface ($lastTunFailure). Turn off any other VPN / Always-on VPN in Phone Settings -> VPN.")
             }
             tunFd = established
 
             val yamlFile = File(envDir, "tun2socks.yml")
+            val ipv6YamlLine = if (usedIpv6) "\n                  ipv6: 'fd00::1'" else ""
             val yaml = """
                 tunnel:
                   name: tun0
                   mtu: $mtu
                   multi-queue: false
-                  ipv4: 10.10.10.1
-                  ipv6: 'fd00::1'
+                  ipv4: 10.10.10.1$ipv6YamlLine
                 socks5:
                   port: ${effectiveSettings.socksPort}
                   address: 127.0.0.1
