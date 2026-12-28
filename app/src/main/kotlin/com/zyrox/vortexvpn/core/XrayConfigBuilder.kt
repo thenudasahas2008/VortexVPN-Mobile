@@ -31,7 +31,11 @@ object XrayConfigBuilder {
         return out.toList()
     }
 
-    fun applyOverrides(profile: VpnProfile, settings: AppSettings): JsonObject {
+    fun applyOverrides(
+        profile: VpnProfile,
+        settings: AppSettings,
+        resolvedServerIp: String? = null
+    ): JsonObject {
         val base = runCatching {
             json.parseToJsonElement(profile.outboundJson).jsonObject
         }.getOrElse {
@@ -42,13 +46,14 @@ object XrayConfigBuilder {
         rootMap["tag"] = JsonPrimitive("proxy")
 
         val srvTrim = profile.server.trim()
+        val dialHost = resolvedServerIp?.trim()?.takeIf { it.isNotEmpty() } ?: srvTrim
         val settingsObj = (rootMap["settings"] as? JsonObject)?.toMutableMap()
 
         if (profile.protocol == ProtocolKind.WIREGUARD && settingsObj != null) {
             val peers = (settingsObj["peers"] as? JsonArray)?.mapIndexed { idx, el ->
-                if (idx == 0 && el is JsonObject && srvTrim.isNotEmpty() && profile.port > 0) {
+                if (idx == 0 && el is JsonObject && dialHost.isNotEmpty() && profile.port > 0) {
                     val pm = el.toMutableMap()
-                    pm["endpoint"] = JsonPrimitive("$srvTrim:${profile.port}")
+                    pm["endpoint"] = JsonPrimitive("$dialHost:${profile.port}")
                     JsonObject(pm)
                 } else el
             }
@@ -64,7 +69,7 @@ object XrayConfigBuilder {
                     val vnext = (settingsObj["vnext"] as? JsonArray)?.mapIndexed { idx, el ->
                         if (idx == 0 && el is JsonObject) {
                             val nm = el.toMutableMap()
-                            if (srvTrim.isNotEmpty() && srvTrim != "custom") nm["address"] = JsonPrimitive(srvTrim)
+                            if (dialHost.isNotEmpty() && dialHost != "custom") nm["address"] = JsonPrimitive(dialHost)
                             if (profile.port > 0) nm["port"] = JsonPrimitive(profile.port)
                             if (profile.protocol == ProtocolKind.VLESS) {
                                 val users = (nm["users"] as? JsonArray)?.mapIndexed { uIdx, uEl ->
@@ -88,7 +93,7 @@ object XrayConfigBuilder {
                     val servers = (settingsObj["servers"] as? JsonArray)?.mapIndexed { idx, el ->
                         if (idx == 0 && el is JsonObject) {
                             val sm = el.toMutableMap()
-                            if (srvTrim.isNotEmpty() && srvTrim != "custom") sm["address"] = JsonPrimitive(srvTrim)
+                            if (dialHost.isNotEmpty() && dialHost != "custom") sm["address"] = JsonPrimitive(dialHost)
                             if (profile.port > 0) sm["port"] = JsonPrimitive(profile.port)
                             JsonObject(sm)
                         } else el
@@ -107,16 +112,22 @@ object XrayConfigBuilder {
         val existingTls = (existingStream["tlsSettings"] as? JsonObject)?.toMutableMap()
 
         val overrideSni = profile.sni?.trim()?.takeIf { it.isNotEmpty() }
+        val fallbackHostSni = srvTrim.takeIf { it.isNotEmpty() && it != "custom" && !isIpAddress(it) }
         val fp = profile.utlsFingerprint?.trim()?.takeIf { it.isNotEmpty() }
 
         if (isReality) {
             val rm = (existingStream["realitySettings"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
             if (overrideSni != null) rm["serverName"] = JsonPrimitive(overrideSni)
+            else if (!rm.containsKey("serverName") && fallbackHostSni != null) rm["serverName"] = JsonPrimitive(fallbackHostSni)
             if (fp != null && fp != "none") rm["fingerprint"] = JsonPrimitive(fp)
             existingStream["realitySettings"] = JsonObject(rm)
         } else if (existingSec == "tls" || overrideSni != null || existingTls != null) {
             val tm = existingTls ?: mutableMapOf()
-            if (overrideSni != null) tm["serverName"] = JsonPrimitive(overrideSni)
+            if (overrideSni != null) {
+                tm["serverName"] = JsonPrimitive(overrideSni)
+            } else if (!tm.containsKey("serverName") && fallbackHostSni != null) {
+                tm["serverName"] = JsonPrimitive(fallbackHostSni)
+            }
             val activeSni = tm["serverName"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val sniMismatch = activeSni.isNotEmpty() && srvTrim.isNotEmpty() && !activeSni.equals(srvTrim, ignoreCase = true)
             val insecure = profile.allowInsecure || (settings.autoSniInsecure && sniMismatch)
@@ -136,19 +147,25 @@ object XrayConfigBuilder {
                     val wm = (existingStream["wsSettings"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
                     UriParser.stripEarlyDataParam(profile.path)?.let { wm["path"] = JsonPrimitive(it) }
                     if (!wm.containsKey("path")) wm["path"] = JsonPrimitive("/")
-                    profile.hostHeader?.trim()?.takeIf { it.isNotEmpty() }?.let { wm["host"] = JsonPrimitive(it) }
+                    val wsHost = profile.hostHeader?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: fallbackHostSni?.takeIf { !wm.containsKey("host") }
+                    wsHost?.let { wm["host"] = JsonPrimitive(it) }
                     existingStream["wsSettings"] = JsonObject(wm)
                 }
                 "httpupgrade" -> {
                     val hm = (existingStream["httpupgradeSettings"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
                     UriParser.stripEarlyDataParam(profile.path)?.let { hm["path"] = JsonPrimitive(it) }
-                    profile.hostHeader?.trim()?.takeIf { it.isNotEmpty() }?.let { hm["host"] = JsonPrimitive(it) }
+                    val upHost = profile.hostHeader?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: fallbackHostSni?.takeIf { !hm.containsKey("host") }
+                    upHost?.let { hm["host"] = JsonPrimitive(it) }
                     existingStream["httpupgradeSettings"] = JsonObject(hm)
                 }
                 "xhttp" -> {
                     val xm = (existingStream["xhttpSettings"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
                     UriParser.stripEarlyDataParam(profile.path)?.let { xm["path"] = JsonPrimitive(it) }
-                    profile.hostHeader?.trim()?.takeIf { it.isNotEmpty() }?.let { xm["host"] = JsonPrimitive(it) }
+                    val xHost = profile.hostHeader?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: fallbackHostSni?.takeIf { !xm.containsKey("host") }
+                    xHost?.let { xm["host"] = JsonPrimitive(it) }
                     existingStream["xhttpSettings"] = JsonObject(xm)
                 }
                 "grpc" -> {
@@ -171,8 +188,8 @@ object XrayConfigBuilder {
 
         // Socket optimization: TCP KeepAlive + optional TLS Fragment dialer
         val sockopt = (existingStream["sockopt"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+        sockopt.remove("tcpNoDelay")
         sockopt["tcpKeepAliveInterval"] = JsonPrimitive(settings.tcpKeepAliveSecs.coerceAtLeast(10))
-        sockopt["tcpNoDelay"] = JsonPrimitive(true)
         if (settings.tlsFragment && !isReality) {
             sockopt["dialerProxy"] = JsonPrimitive("fragment")
         } else {
@@ -196,7 +213,18 @@ object XrayConfigBuilder {
         return JsonObject(rootMap)
     }
 
-    fun buildConfig(profile: VpnProfile, settings: AppSettings): String {
+    private fun isIpAddress(host: String): Boolean {
+        val clean = host.trim().trimStart('[').trimEnd(']')
+        if (clean.contains(':')) return true
+        val parts = clean.split('.')
+        return parts.size == 4 && parts.all { p -> p.toIntOrNull()?.let { it in 0..255 } == true }
+    }
+
+    fun buildConfig(
+        profile: VpnProfile,
+        settings: AppSettings,
+        resolvedServerIp: String? = null
+    ): String {
         val primaryDns = when (settings.dnsPreset) {
             com.zyrox.vortexvpn.data.DnsPreset.CUSTOM ->
                 settings.customDns.trim().takeIf { it.isNotEmpty() } ?: "1.1.1.1"
@@ -204,7 +232,7 @@ object XrayConfigBuilder {
         }
         val priorityDomains = normalizeDomains(settings.priorityVpnDomains)
         val bypassDomains = normalizeDomains(settings.directBypassDomains)
-        val proxyOutbound = applyOverrides(profile, settings)
+        val proxyOutbound = applyOverrides(profile, settings, resolvedServerIp)
 
         val inbounds = buildJsonArray {
             // SOCKS5 + UDP inbound connected from hev-socks5-tunnel
@@ -216,6 +244,7 @@ object XrayConfigBuilder {
                 put("settings", buildJsonObject {
                     put("auth", "noauth")
                     put("udp", true)
+                    put("ip", "127.0.0.1")
                     put("userLevel", 8)
                 })
                 put("sniffing", buildJsonObject {
@@ -276,7 +305,7 @@ object XrayConfigBuilder {
                 put("tag", "block")
                 put("protocol", "blackhole")
                 put("settings", buildJsonObject {
-                    put("response", buildJsonObject { put("type", "http") })
+                    put("response", buildJsonObject { put("type", "none") })
                 })
             })
         }
@@ -293,6 +322,7 @@ object XrayConfigBuilder {
             add(JsonPrimitive("tcp://$primaryDns"))
             add(JsonPrimitive("tcp://8.8.8.8"))
             add(JsonPrimitive(primaryDns))
+            add(JsonPrimitive("8.8.8.8"))
         }
 
         val rules = buildJsonArray {
@@ -374,7 +404,7 @@ object XrayConfigBuilder {
             put("inbounds", inbounds)
             put("outbounds", outbounds)
             put("routing", buildJsonObject {
-                put("domainStrategy", "IPIfNonMatch")
+                put("domainStrategy", "AsIs")
                 put("rules", rules)
             })
         }

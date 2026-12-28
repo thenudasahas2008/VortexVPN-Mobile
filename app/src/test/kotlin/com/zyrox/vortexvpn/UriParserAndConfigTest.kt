@@ -31,19 +31,25 @@ class UriParserAndConfigTest {
         assertEquals("fast.com", p.sni)
 
         val settings = AppSettings(autoSniInsecure = true, optimizeWebQuic = true, priorityVpnDomains = listOf("https://online-fix.me/"))
-        val cfgStr = XrayConfigBuilder.buildConfig(p, settings)
+        val cfgStr = XrayConfigBuilder.buildConfig(p, settings, resolvedServerIp = "139.162.57.154")
         val root = json.parseToJsonElement(cfgStr).jsonObject
 
         val outbounds = root["outbounds"]!!.jsonArray
         val proxyOb = outbounds[0].jsonObject
-        val user = proxyOb["settings"]!!.jsonObject["vnext"]!!.jsonArray[0].jsonObject["users"]!!.jsonArray[0].jsonObject
+        val vnext0 = proxyOb["settings"]!!.jsonObject["vnext"]!!.jsonArray[0].jsonObject
+        assertEquals("139.162.57.154", vnext0["address"]!!.jsonPrimitive.content)
+        val user = vnext0["users"]!!.jsonArray[0].jsonObject
         assertNull(user["flow"])
         assertEquals("none", user["encryption"]!!.jsonPrimitive.content)
         assertTrue(outbounds.any { it.jsonObject["tag"]?.jsonPrimitive?.content == "dns-out" && it.jsonObject["protocol"]?.jsonPrimitive?.content == "dns" })
+        val blockOb = outbounds.first { it.jsonObject["tag"]?.jsonPrimitive?.content == "block" }.jsonObject
+        assertEquals("none", blockOb["settings"]!!.jsonObject["response"]!!.jsonObject["type"]!!.jsonPrimitive.content)
 
         val stream = proxyOb["streamSettings"]!!.jsonObject
         assertEquals("/ws", stream["wsSettings"]!!.jsonObject["path"]!!.jsonPrimitive.content)
         assertEquals(true, stream["tlsSettings"]!!.jsonObject["allowInsecure"]!!.jsonPrimitive.booleanOrNull)
+        assertFalse(stream["sockopt"]!!.jsonObject.containsKey("tcpNoDelay"))
+        assertEquals("AsIs", root["routing"]!!.jsonObject["domainStrategy"]!!.jsonPrimitive.content)
 
         val rules = root["routing"]!!.jsonObject["rules"]!!.jsonArray
         assertEquals("53", rules[0].jsonObject["port"]!!.jsonPrimitive.content)

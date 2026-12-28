@@ -42,8 +42,13 @@ import libv2ray.CoreCallbackHandler
 import libv2ray.CoreController
 import libv2ray.Libv2ray
 import java.io.File
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 
 class VortexVpnService : VpnService() {
 
@@ -224,16 +229,47 @@ class VortexVpnService : VpnService() {
             acquireWakeLock()
             registerCallResilientNetworkCallback()
 
+            // Resolve remote node IP BEFORE establishing TUN so Xray never hits a DNS deadlock
+            val resolvedIp = resolveServerIp(profile.server, effectiveSettings.blockIpv6)
+            if (!resolvedIp.isNullOrBlank() && !resolvedIp.equals(profile.server.trim(), ignoreCase = true)) {
+                VpnRuntimeState.addLog("Resolved node ${profile.server} -> $resolvedIp")
+            }
+
             val envDir = File(filesDir, "xray_env").apply { mkdirs() }
             Libv2ray.initCoreEnv(envDir.absolutePath, "")
 
-            val xrayJson = XrayConfigBuilder.buildConfig(profile, effectiveSettings)
+            val xrayJson = XrayConfigBuilder.buildConfig(profile, effectiveSettings, resolvedIp)
             File(envDir, "active_xray.json").writeText(xrayJson, Charsets.UTF_8)
+
+            val coreFailureHint = AtomicReference<String?>(null)
+            val controller = Libv2ray.newCoreController(object : CoreCallbackHandler {
+                override fun onEmitStatus(code: Long, msg: String?): Long {
+                    if (!msg.isNullOrBlank()) {
+                        VpnRuntimeState.addLog("[Core] $msg")
+                        if (msg.contains("error", ignoreCase = true) || msg.contains("failed", ignoreCase = true)) {
+                            coreFailureHint.set(msg)
+                        }
+                    }
+                    return 0L
+                }
+
+                override fun shutdown(): Long = 0L
+                override fun startup(): Long = 0L
+            })
+            coreController = controller
+            controller.startLoop(xrayJson, 0)
+
+            // Wait until Xray's local SOCKS5 port is actually accepting TCP connections BEFORE hijacking device routes
+            val socksReady = waitForSocksReady(controller, effectiveSettings.socksPort, timeoutMs = 3500L)
+            if (!socksReady) {
+                val hint = coreFailureHint.get()?.let { " ($it)" }.orEmpty()
+                error("Tunnel core failed to open local proxy port$hint")
+            }
 
             val mtu = if (profile.protocol == ProtocolKind.WIREGUARD) {
                 effectiveSettings.mtu.coerceIn(1280, 1420)
             } else {
-                effectiveSettings.mtu.coerceIn(1280, 9000)
+                effectiveSettings.mtu.coerceIn(1280, 4096)
             }
             val dnsIp = if (effectiveSettings.dnsPreset == DnsPreset.CUSTOM) {
                 effectiveSettings.customDns.trim().takeIf { it.isNotEmpty() } ?: "1.1.1.1"
@@ -247,29 +283,18 @@ class VortexVpnService : VpnService() {
                 .addAddress("fd00::1", 126)
                 .addRoute("::/0", 0)
                 .addDnsServer(dnsIp)
-                .setBlocking(false)
+            if (dnsIp != "8.8.8.8") {
+                builder.addDnsServer("8.8.8.8")
+            }
+            builder.setBlocking(false)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 builder.setMetered(false)
             }
-            runCatching { builder.addDisallowedApplication(packageName) }
+            builder.addDisallowedApplication(packageName)
 
             val established = builder.establish()
                 ?: error("Android failed creating VPN interface (permission revoked or another VPN is active)")
             tunFd = established
-
-            val controller = Libv2ray.newCoreController(object : CoreCallbackHandler {
-                override fun onEmitStatus(code: Long, msg: String?): Long {
-                    if (!msg.isNullOrBlank()) {
-                        VpnRuntimeState.addLog("[Core] $msg")
-                    }
-                    return 0L
-                }
-
-                override fun shutdown(): Long = 0L
-                override fun startup(): Long = 0L
-            })
-            coreController = controller
-            controller.startLoop(xrayJson, 0)
 
             val yamlFile = File(envDir, "tun2socks.yml")
             val yaml = """
@@ -284,8 +309,12 @@ class VortexVpnService : VpnService() {
                   address: 127.0.0.1
                   udp: 'udp'
                 misc:
-                  task-stack-size: 131072
-                  tcp-buffer-size: 2097152
+                  task-stack-size: 81920
+                  tcp-buffer-size: 65536
+                  connect-timeout: 10000
+                  tcp-read-write-timeout: 300000
+                  udp-read-write-timeout: 60000
+                  limit-nofile: 65535
                   log-level: warn
             """.trimIndent()
             yamlFile.writeText(yaml, Charsets.UTF_8)
@@ -295,9 +324,10 @@ class VortexVpnService : VpnService() {
                 error("Failed starting native packet tunnel engine")
             }
 
-            delay(300)
-            if (!controller.isRunning) {
-                error("Tunnel core stopped during handshake — verify server & SNI settings")
+            delay(180)
+            if (!controller.isRunning || !TProxyService.TProxyIsRunning()) {
+                val hint = coreFailureHint.get()?.let { " — $it" }.orEmpty()
+                error("Tunnel engine stopped during startup$hint")
             }
 
             val connectedAt = System.currentTimeMillis()
@@ -410,16 +440,21 @@ class VortexVpnService : VpnService() {
                 tick++
                 if (tick == 1 || tick % 6 == 0) {
                     launch {
-                        val delayMs = runCatching {
-                            controller.measureDelay("https://cp.cloudflare.com/generate_204")
+                        var delayMs = runCatching {
+                            controller.measureDelay("https://www.gstatic.com/generate_204")
                         }.getOrDefault(-1L)
+                        if (delayMs <= 0L) {
+                            delayMs = runCatching {
+                                controller.measureDelay("https://cp.cloudflare.com/generate_204")
+                            }.getOrDefault(-1L)
+                        }
                         if (delayMs > 0) {
                             VpnRuntimeState.updateTelemetry {
                                 it.copy(pingMs = delayMs.toInt(), tunnelWarning = null)
                             }
                         } else if (tick >= 6) {
                             VpnRuntimeState.updateTelemetry {
-                                it.copy(tunnelWarning = "Delay probe timed out — if pages fail to load, check server or SNI")
+                                it.copy(tunnelWarning = "Server handshake timed out — verify active config, SNI, or server port")
                             }
                         }
                     }
@@ -499,11 +534,53 @@ class VortexVpnService : VpnService() {
     private fun tearDownCoreAndTunOnly() {
         monitorJob?.cancel()
         monitorJob = null
+        val wasRunning = runCatching { TProxyService.TProxyIsRunning() }.getOrDefault(false)
         runCatching { TProxyService.TProxyStopService() }
         runCatching { coreController?.stopLoop() }
         coreController = null
         runCatching { tunFd?.close() }
         tunFd = null
+        if (wasRunning) {
+            runCatching { Thread.sleep(80) }
+        }
+    }
+
+    private suspend fun waitForSocksReady(controller: CoreController, port: Int, timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (controller.isRunning) {
+                val listening = runCatching {
+                    Socket().use { sock ->
+                        sock.connect(InetSocketAddress("127.0.0.1", port), 150)
+                    }
+                    true
+                }.getOrDefault(false)
+                if (listening) return true
+            }
+            delay(50)
+        }
+        return false
+    }
+
+    private fun resolveServerIp(host: String, preferIpv4: Boolean): String? {
+        val clean = host.trim().trimStart('[').trimEnd(']')
+        if (clean.isEmpty() || clean == "custom") return null
+        val parts = clean.split('.')
+        if (clean.contains(':') || (parts.size == 4 && parts.all { p -> p.toIntOrNull()?.let { it in 0..255 } == true })) {
+            return clean
+        }
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val activeNet = cm?.activeNetwork
+        val addrs = runCatching {
+            activeNet?.getAllByName(clean)?.toList()
+        }.getOrNull()?.takeIf { it.isNotEmpty() }
+            ?: runCatching { InetAddress.getAllByName(clean).toList() }.getOrNull().orEmpty()
+        val chosen = if (preferIpv4) {
+            addrs.firstOrNull { it is Inet4Address } ?: addrs.firstOrNull()
+        } else {
+            addrs.firstOrNull()
+        }
+        return chosen?.hostAddress
     }
 
     private suspend fun stopTunnelAndSelf() = tunnelMutex.withLock {

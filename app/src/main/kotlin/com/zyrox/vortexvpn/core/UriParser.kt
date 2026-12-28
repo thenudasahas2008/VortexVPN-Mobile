@@ -249,7 +249,8 @@ object UriParser {
                 sid = sid,
                 hostHeader = hostHdr,
                 path = rawPath ?: svc,
-                mode = mode
+                mode = mode,
+                headerType = q["headertype"]
             ))
         }
 
@@ -330,7 +331,8 @@ object UriParser {
                 sid = null,
                 hostHeader = host,
                 path = path,
-                mode = obj["type"]?.jsonPrimitive?.contentOrNull
+                mode = obj["type"]?.jsonPrimitive?.contentOrNull,
+                headerType = obj["type"]?.jsonPrimitive?.contentOrNull
             ))
         }
 
@@ -393,7 +395,8 @@ object UriParser {
                 sid = q["sid"],
                 hostHeader = hostHdr,
                 path = rawPath,
-                mode = q["mode"]
+                mode = q["mode"],
+                headerType = q["headertype"]
             ))
         }
 
@@ -615,7 +618,8 @@ object UriParser {
         sid: String?,
         hostHeader: String?,
         path: String?,
-        mode: String?
+        mode: String?,
+        headerType: String? = null
     ): JsonObject = buildJsonObject {
         val net = when (network.lowercase()) {
             "websocket" -> "ws"
@@ -689,6 +693,29 @@ object UriParser {
                         put("host", buildJsonArray { add(JsonPrimitive(hostHeader)) })
                     }
                 })
+            }
+            "tcp" -> {
+                if (headerType.equals("http", ignoreCase = true)) {
+                    put("tcpSettings", buildJsonObject {
+                        put("header", buildJsonObject {
+                            put("type", "http")
+                            put("request", buildJsonObject {
+                                put("path", buildJsonArray {
+                                    add(JsonPrimitive(stripEarlyDataParam(path) ?: "/"))
+                                })
+                                if (!hostHeader.isNullOrBlank()) {
+                                    put("headers", buildJsonObject {
+                                        put("Host", buildJsonArray {
+                                            hostHeader.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach {
+                                                add(JsonPrimitive(it))
+                                            }
+                                        })
+                                    })
+                                }
+                            })
+                        })
+                    })
+                }
             }
         }
     }
