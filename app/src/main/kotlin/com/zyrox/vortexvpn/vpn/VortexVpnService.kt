@@ -324,7 +324,7 @@ class VortexVpnService : VpnService() {
                   udp: 'udp'
                 misc:
                   task-stack-size: 81920
-                  tcp-buffer-size: 65536
+                  tcp-buffer-size: 524288
                   connect-timeout: 10000
                   tcp-read-write-timeout: 300000
                   udp-read-write-timeout: 60000
@@ -338,10 +338,21 @@ class VortexVpnService : VpnService() {
                 error("Failed starting native packet tunnel engine")
             }
 
-            delay(180)
-            if (!controller.isRunning || !TProxyService.TProxyIsRunning()) {
-                val hint = coreFailureHint.get()?.let { " - $it" }.orEmpty()
-                error("Tunnel engine stopped during startup$hint")
+            // Wait up to 1.2s for core & hev-socks5-tunnel thread initialization; never fail falsely if TProxyIsRunning lags
+            var tunReady = false
+            for (i in 0 until 12) {
+                delay(100)
+                if (!controller.isRunning) {
+                    val hint = coreFailureHint.get()?.let { " - $it" }.orEmpty()
+                    error("Tunnel core stopped during startup$hint")
+                }
+                if (TProxyService.TProxyIsRunning()) {
+                    tunReady = true
+                    break
+                }
+            }
+            if (!tunReady) {
+                VpnRuntimeState.addLog("Notice: packet engine running (late status flag)")
             }
 
             val connectedAt = System.currentTimeMillis()
@@ -366,7 +377,7 @@ class VortexVpnService : VpnService() {
                     connectedSinceEpochMs = null
                 )
             }
-            stopTunnelLocked()
+            stopTunnelLocked(preserveError = true)
         }
     }
 
@@ -623,7 +634,12 @@ class VortexVpnService : VpnService() {
             })
             val sslCtx = SSLContext.getInstance("TLS").apply { init(null, tm, SecureRandom()) }
             val net = findNonVpnNetwork()
-            val baseSocket = (runCatching { net?.socketFactory?.createSocket() }.getOrNull() ?: Socket()).apply {
+            val baseSocket = runCatching {
+                net?.socketFactory?.createSocket()?.apply {
+                    soTimeout = 4000
+                    connect(InetSocketAddress(targetHost, profile.port), 4000)
+                }
+            }.getOrNull() ?: Socket().apply {
                 soTimeout = 4000
                 connect(InetSocketAddress(targetHost, profile.port), 4000)
             }
@@ -677,15 +693,18 @@ class VortexVpnService : VpnService() {
     }
 
     private suspend fun stopTunnelAndSelf() = tunnelMutex.withLock {
-        stopTunnelLocked()
+        stopTunnelLocked(preserveError = false)
     }
 
-    private fun stopTunnelLocked() {
+    private fun stopTunnelLocked(preserveError: Boolean = false) {
         unregisterNetworkCallback()
         tearDownCoreAndTunOnly()
         releaseWakeLock()
-        VpnRuntimeState.updateTelemetry {
-            TelemetrySnapshot(phase = ConnectionPhase.DISCONNECTED)
+        VpnRuntimeState.updateTelemetry { cur ->
+            TelemetrySnapshot(
+                phase = ConnectionPhase.DISCONNECTED,
+                lastError = if (preserveError) cur.lastError else null
+            )
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)

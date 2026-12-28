@@ -188,9 +188,10 @@ object SpeedTestEngine {
             val pingMs = if (rtts.isEmpty()) 0.0 else rtts.average()
             val jitterMs = calcJitter(rtts)
 
-            // 2. Multi-stream Download (4 parallel HTTP/1.1 sockets, 7.5s, 1s slow-start warmup excluded)
+            // 2. Multi-stream Download (6 parallel HTTP/1.1 sockets, 7.5s, 1s slow-start warmup excluded)
             val dlMirrors = listOf(
                 "https://speed.cloudflare.com/__down?bytes=25000000",
+                "https://fsn1-speed.hetzner.com/100MB.bin",
                 "https://proof.ovh.net/files/100Mb.dat",
                 "https://proof.ovh.net/files/10Mb.dat"
             )
@@ -199,7 +200,7 @@ object SpeedTestEngine {
             val dlStartNs = System.nanoTime()
             val dlDurationMs = 7500L
 
-            val dlJobs = List(4) {
+            val dlJobs = List(6) {
                 async {
                     val buf = ByteArray(128 * 1024)
                     var mIdx = 0
@@ -266,48 +267,58 @@ object SpeedTestEngine {
                 (dlFinalBytes * 8.0) / (dt * 1_000_000.0)
             }
 
-            // 3. Multi-stream Streaming Upload (4 parallel HTTP sockets, 6.5s)
+            // 3. Multi-stream Fixed-Length Upload (6 parallel HTTP sockets, 6.5s)
+            // Uses fixed Content-Length POST waves so proxies & CDNs never stall on chunked Transfer-Encoding.
             val ulMirrors = listOf(
-                "https://speed.cloudflare.com/__up" to 32,
-                "https://httpbin.org/post" to 12,
-                "https://postman-echo.com/post" to 12
+                "https://speed.cloudflare.com/__up" to true,
+                "https://httpbingo.org/post" to false,
+                "https://httpbin.org/post" to false
             )
             val ulBytes = AtomicLong(0L)
             val ulStop = AtomicBoolean(false)
             val ulStartNs = System.nanoTime()
             val ulDurationMs = 6500L
-            val uploadChunk = ByteArray(128 * 1024) { 0x5A.toByte() }
+            val uploadPayloadCf = ByteArray(1024 * 1024) { 0x5A.toByte() }
+            val uploadPayloadFb = ByteArray(256 * 1024) { 0x5A.toByte() }
 
-            val ulJobs = List(4) {
+            val ulJobs = List(6) {
                 async {
                     var mIdx = 0
                     while (!ulStop.get() && elapsedMs(ulStartNs) < ulDurationMs && mIdx < ulMirrors.size) {
-                        val (url, maxChunks) = ulMirrors[mIdx]
-                        var waveSent = 0L
+                        val (url, isCf) = ulMirrors[mIdx]
+                        val payload = if (isCf) uploadPayloadCf else uploadPayloadFb
+                        var written = 0L
                         val ok = runCatching {
                             val conn = openConn(url, proxy, 10000).apply {
                                 requestMethod = "POST"
                                 doOutput = true
-                                setChunkedStreamingMode(128 * 1024)
+                                setFixedLengthStreamingMode(payload.size)
                                 setRequestProperty("Content-Type", "application/octet-stream")
                             }
                             conn.outputStream.use { os ->
-                                var c = 0
-                                while (c < maxChunks && !ulStop.get() && elapsedMs(ulStartNs) < ulDurationMs) {
-                                    os.write(uploadChunk)
-                                    val len = uploadChunk.size.toLong()
-                                    waveSent += len
-                                    ulBytes.addAndGet(len)
-                                    c++
+                                var offset = 0
+                                while (offset < payload.size && !ulStop.get() && elapsedMs(ulStartNs) < ulDurationMs) {
+                                    val chunk = minOf(65536, payload.size - offset)
+                                    os.write(payload, offset, chunk)
+                                    ulBytes.addAndGet(chunk.toLong())
+                                    offset += chunk
+                                    written += chunk.toLong()
                                 }
                                 os.flush()
                             }
                             val code = conn.responseCode
                             conn.disconnect()
-                            code in 200..299
-                        }.getOrDefault(false)
+                            if (code in 200..299) {
+                                true
+                            } else {
+                                ulBytes.addAndGet(-written)
+                                false
+                            }
+                        }.getOrElse {
+                            ulBytes.addAndGet(-written)
+                            false
+                        }
                         if (!ok) {
-                            ulBytes.addAndGet(-waveSent)
                             mIdx++
                         }
                     }

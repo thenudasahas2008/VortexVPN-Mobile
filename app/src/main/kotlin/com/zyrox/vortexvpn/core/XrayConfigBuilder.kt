@@ -210,7 +210,27 @@ object XrayConfigBuilder {
 
         // Optional Mux (only when no VLESS flow is present)
         val hasVlessFlow = profile.protocol == ProtocolKind.VLESS &&
-            profile.outboundJson.contains("xtls-rprx-vision", ignoreCase = true)
+            profile.outboundJson.contains("xtls-rprx-vision", ignoreCase = true) &&
+            (existingStream["network"]?.jsonPrimitive?.contentOrNull ?: "tcp").equals("tcp", ignoreCase = true) &&
+            (existingSec == "tls" || isReality)
+        if (!hasVlessFlow && profile.protocol == ProtocolKind.VLESS && settingsObj != null) {
+            val vnext = (settingsObj["vnext"] as? JsonArray)?.mapIndexed { idx, el ->
+                if (idx == 0 && el is JsonObject) {
+                    val nm = el.toMutableMap()
+                    val users = (nm["users"] as? JsonArray)?.mapIndexed { uIdx, uEl ->
+                        if (uIdx == 0 && uEl is JsonObject) {
+                            val um = uEl.toMutableMap()
+                            um.remove("flow")
+                            JsonObject(um)
+                        } else uEl
+                    }
+                    if (users != null) nm["users"] = JsonArray(users)
+                    JsonObject(nm)
+                } else el
+            }
+            if (vnext != null) settingsObj["vnext"] = JsonArray(vnext)
+            rootMap["settings"] = JsonObject(settingsObj)
+        }
         if (settings.enableMux && !hasVlessFlow && profile.protocol != ProtocolKind.WIREGUARD) {
             rootMap["mux"] = buildJsonObject {
                 put("enabled", true)
@@ -407,7 +427,7 @@ object XrayConfigBuilder {
             })
             put("dns", buildJsonObject {
                 put("servers", dnsServers)
-                put("queryStrategy", if (settings.blockIpv6) "UseIPv4" else "UseIPv4v6")
+                put("queryStrategy", if (settings.blockIpv6) "UseIPv4" else "UseIP")
             })
             put("inbounds", inbounds)
             put("outbounds", outbounds)

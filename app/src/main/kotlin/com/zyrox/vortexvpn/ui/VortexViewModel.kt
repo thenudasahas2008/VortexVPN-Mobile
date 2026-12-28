@@ -90,6 +90,18 @@ class VortexViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         VpnRuntimeState.setSpeedTests(store.loadSpeedTests())
+        // Reconnect active VPN automatically if app restarted after an in-place APK update
+        val reconnectFile = File(getApplication<Application>().filesDir, "reconnect_after_update")
+        if (reconnectFile.exists()) {
+            val pid = runCatching { reconnectFile.readText().trim() }.getOrNull()
+            reconnectFile.delete()
+            if (!pid.isNullOrEmpty() && android.net.VpnService.prepare(getApplication()) == null) {
+                viewModelScope.launch {
+                    delay(450)
+                    connectWithPermissionGranted(pid)
+                }
+            }
+        }
         // Silent background check at launch - pops up update modal automatically if newer APK is released
         viewModelScope.launch {
             delay(1600)
@@ -185,10 +197,19 @@ class VortexViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun handleInstallOutcome(apkFile: File) {
+        val snap = telemetry.value
+        val activeId = if (snap.phase == ConnectionPhase.CONNECTED || snap.phase == ConnectionPhase.CONNECTING || snap.phase == ConnectionPhase.RECONNECTING) {
+            snap.profileId ?: _settings.value.selectedProfileId
+        } else null
         when (val outcome = AppUpdateManager.tryLaunchApkInstaller(getApplication(), apkFile)) {
             InstallLaunchOutcome.Launched -> {
                 _awaitingInstallPermission.value = false
                 _showUpdateDialog.value = false
+                if (!activeId.isNullOrEmpty()) {
+                    runCatching {
+                        File(getApplication<Application>().filesDir, "reconnect_after_update").writeText(activeId)
+                    }
+                }
             }
             InstallLaunchOutcome.NeedsUnknownSourcesPermission -> {
                 _awaitingInstallPermission.value = true
