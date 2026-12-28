@@ -64,7 +64,7 @@ class VortexVpnService : VpnService() {
         const val ACTION_DISCONNECT = "com.zyrox.vortexvpn.ACTION_DISCONNECT"
         const val EXTRA_PROFILE_ID = "extra_profile_id"
 
-        private const val CHANNEL_ID = "vortexvpn_shield_channel"
+        private const val CHANNEL_ID = "vortexvpn_shield_live"
         private const val NOTIF_ID = 7071
 
         fun startConnect(context: Context, profileId: String) {
@@ -303,7 +303,8 @@ class VortexVpnService : VpnService() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 builder.setMetered(false)
             }
-            builder.addDisallowedApplication(packageName)
+            runCatching { builder.addDisallowedApplication(packageName) }
+                .onFailure { VpnRuntimeState.addLog("Warning: could not exclude self UID (${it.message})") }
 
             val established = builder.establish()
                 ?: error("Android failed creating VPN interface (permission revoked or another VPN is active)")
@@ -621,19 +622,20 @@ class VortexVpnService : VpnService() {
                 override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
             })
             val sslCtx = SSLContext.getInstance("TLS").apply { init(null, tm, SecureRandom()) }
-            val cm = getSystemService(ConnectivityManager::class.java)
-            val baseSocket = (cm?.activeNetwork?.socketFactory?.createSocket() ?: Socket()).apply {
+            val net = findNonVpnNetwork()
+            val baseSocket = (runCatching { net?.socketFactory?.createSocket() }.getOrNull() ?: Socket()).apply {
                 soTimeout = 4000
                 connect(InetSocketAddress(targetHost, profile.port), 4000)
             }
             val sniHost = sni ?: srv.takeIf { it.isNotEmpty() && it != "custom" } ?: targetHost
             val sslSocket = (sslCtx.socketFactory.createSocket(baseSocket, sniHost, profile.port, true) as SSLSocket).apply {
                 soTimeout = 4000
+                val params = sslParameters
                 if (!sni.isNullOrEmpty() && !isLiteralIpv4Or6(sni)) {
-                    val params = sslParameters
                     params.serverNames = listOf(SNIHostName(sni))
-                    sslParameters = params
                 }
+                params.applicationProtocols = arrayOf("h2", "http/1.1")
+                sslParameters = params
                 startHandshake()
             }
             val cert = sslSocket.session.peerCertificates.firstOrNull()
@@ -642,7 +644,29 @@ class VortexVpnService : VpnService() {
                 val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
                 digest.joinToString("") { b -> String.format(Locale.US, "%02x", b.toInt() and 0xff) }
             } else null
+        }.onFailure { err ->
+            VpnRuntimeState.addLog("TLS cert probe fallback (${err.message ?: "handshake unavailable"})")
         }.getOrNull()
+    }
+
+    private fun findNonVpnNetwork(): Network? {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return null
+        val active = cm.activeNetwork
+        if (active != null) {
+            val caps = cm.getNetworkCapabilities(active)
+            if (caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            ) {
+                return active
+            }
+        }
+        @Suppress("DEPRECATION")
+        return cm.allNetworks.firstOrNull { net ->
+            val caps = cm.getNetworkCapabilities(net)
+            caps != null &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        }
     }
 
     private fun isLiteralIpv4Or6(host: String): Boolean {
@@ -723,10 +747,12 @@ class VortexVpnService : VpnService() {
             val nm = getSystemService(NotificationManager::class.java) ?: return
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "VortexVPN Shield",
-                NotificationManager.IMPORTANCE_LOW
+                "VortexVPN Active Shield",
+                NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Keeps encrypted VPN tunnel active across calls & background usage"
+                description = "Shows live VPN tunnel speed and keeps connection active across calls & Recents"
+                setSound(null, null)
+                enableVibration(false)
                 setShowBadge(false)
             }
             nm.createNotificationChannel(channel)
@@ -746,12 +772,15 @@ class VortexVpnService : VpnService() {
 
         val notif = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notif_shield)
+            .setColor(0xFF22D3EE.toInt())
             .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(pi)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setSilent(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()

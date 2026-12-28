@@ -49,7 +49,8 @@ class UriParserAndConfigTest {
         assertEquals("none", user["encryption"]!!.jsonPrimitive.content)
         assertTrue(outbounds.any { it.jsonObject["tag"]?.jsonPrimitive?.content == "dns-out" && it.jsonObject["protocol"]?.jsonPrimitive?.content == "dns" })
         val blockOb = outbounds.first { it.jsonObject["tag"]?.jsonPrimitive?.content == "block" }.jsonObject
-        assertEquals("none", blockOb["settings"]!!.jsonObject["response"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+        assertEquals("blackhole", blockOb["protocol"]!!.jsonPrimitive.content)
+        assertFalse(blockOb.containsKey("settings"))
 
         val stream = proxyOb["streamSettings"]!!.jsonObject
         assertEquals("/ws", stream["wsSettings"]!!.jsonObject["path"]!!.jsonPrimitive.content)

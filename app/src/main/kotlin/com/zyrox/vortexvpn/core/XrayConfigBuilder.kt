@@ -315,9 +315,6 @@ object XrayConfigBuilder {
             add(buildJsonObject {
                 put("tag", "block")
                 put("protocol", "blackhole")
-                put("settings", buildJsonObject {
-                    put("response", buildJsonObject { put("type", "none") })
-                })
             })
         }
 
