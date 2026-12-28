@@ -810,8 +810,8 @@ fun SpeedTestScreen(vm: VortexViewModel) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         val dlVal = if (progress.downloadMbps > 0) progress.downloadMbps else latest?.downloadMbps ?: 0.0
                         val ulVal = if (progress.uploadMbps > 0) progress.uploadMbps else latest?.uploadMbps ?: 0.0
-                        MetaTile("Download", if (dlVal > 0) String.format(Locale.US, "%.2f Mbps", dlVal) else "-- Mbps", Modifier.weight(1f))
-                        MetaTile("Upload", if (ulVal > 0) String.format(Locale.US, "%.2f Mbps", ulVal) else "-- Mbps", Modifier.weight(1f))
+                        MetaTile("Download", if (dlVal > 0) String.format(Locale.US, "%.1f Mbps (%.1f MB/s)", dlVal, dlVal / 8.0) else "-- Mbps", Modifier.weight(1f))
+                        MetaTile("Upload", if (ulVal > 0) String.format(Locale.US, "%.1f Mbps (%.1f MB/s)", ulVal, ulVal / 8.0) else "-- Mbps", Modifier.weight(1f))
                     }
                     if (latest != null) {
                         Spacer(Modifier.height(8.dp))
@@ -1110,7 +1110,7 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = mtuText,
                     onValueChange = { mtuText = it.filter(Char::isDigit) },
-                    label = { Text("Virtual TUN MTU (1500 Recommended - Best 4G/5G/Wi-Fi Stability)") },
+                    label = { Text("Virtual TUN MTU (4096 Recommended - Best Max Speed)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
@@ -1139,7 +1139,7 @@ fun SettingsScreen(
 
                 Button(
                     onClick = {
-                        val parsedMtu = (mtuText.toIntOrNull() ?: 1500).coerceIn(1280, 4096)
+                        val parsedMtu = (mtuText.toIntOrNull() ?: 4096).coerceIn(1280, 4096)
                         val prio = priorityText.split('\n', ',').map { it.trim() }.filter { it.isNotEmpty() }
                         val byp = bypassText.split('\n', ',').map { it.trim() }.filter { it.isNotEmpty() }
                         vm.saveSettings(

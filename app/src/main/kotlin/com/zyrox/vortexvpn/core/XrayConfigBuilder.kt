@@ -196,7 +196,7 @@ object XrayConfigBuilder {
             }
         }
 
-        // Socket optimization: TCP KeepAlive + optional TLS Fragment dialer
+        // Socket optimization: TCP KeepAlive + optional TLS Fragment dialer (Go enables TCP_NODELAY by default)
         val sockopt = (existingStream["sockopt"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
         sockopt.remove("tcpNoDelay")
         sockopt["tcpKeepAliveInterval"] = JsonPrimitive(settings.tcpKeepAliveSecs.coerceAtLeast(10))
@@ -285,7 +285,7 @@ object XrayConfigBuilder {
                         add(JsonPrimitive("tls"))
                         add(JsonPrimitive("quic"))
                     })
-                    put("routeOnly", false)
+                    put("routeOnly", true)
                 })
             })
             // HTTP inbound used by in-app Speed Test & Site Checker (since app UID bypasses TUN)
@@ -301,6 +301,7 @@ object XrayConfigBuilder {
                         add(JsonPrimitive("http"))
                         add(JsonPrimitive("tls"))
                     })
+                    put("routeOnly", true)
                 })
             })
         }
@@ -417,7 +418,7 @@ object XrayConfigBuilder {
                         put("connIdle", 300)
                         put("uplinkOnly", 2)
                         put("downlinkOnly", 2)
-                        put("bufferSize", 4096)
+                        put("bufferSize", 2048)
                     })
                 })
                 put("system", buildJsonObject {

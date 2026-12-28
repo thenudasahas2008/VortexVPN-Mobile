@@ -323,8 +323,8 @@ class VortexVpnService : VpnService() {
                   address: 127.0.0.1
                   udp: 'udp'
                 misc:
-                  task-stack-size: 81920
-                  tcp-buffer-size: 524288
+                  task-stack-size: 131072
+                  tcp-buffer-size: 2097152
                   connect-timeout: 10000
                   tcp-read-write-timeout: 300000
                   udp-read-write-timeout: 60000
