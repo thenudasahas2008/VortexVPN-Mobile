@@ -47,7 +47,7 @@ data class VpnProfile(
 @Serializable
 data class AppSettings(
     val selectedProfileId: String? = null,
-    val mtu: Int = 4096,
+    val mtu: Int = 1500,
     val blockIpv6: Boolean = true,
     val dnsShield: Boolean = true,
     val dnsPreset: DnsPreset = DnsPreset.CLOUDFLARE,

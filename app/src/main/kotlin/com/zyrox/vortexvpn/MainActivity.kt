@@ -176,6 +176,7 @@ private fun VortexMobileRoot(
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val snackState = remember { SnackbarHostState() }
     val toastMsg by vm.toast.collectAsState()
+    val telemetry by vm.telemetry.collectAsState()
     val profiles by vm.profiles.collectAsState()
     val showUpdateDialog by vm.showUpdateDialog.collectAsState()
     val updateInfo by vm.updateInfo.collectAsState()
@@ -194,6 +195,9 @@ private fun VortexMobileRoot(
     ) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
             vm.connectWithPermissionGranted(pendingConnectProfileId)
+        } else {
+            com.zyrox.vortexvpn.vpn.VpnRuntimeState.addLog("VPN consent cancelled or blocked by Android (code=${res.resultCode})")
+            vm.notifyMessage("VPN permission was denied or blocked - check Phone Settings -> VPN")
         }
         pendingConnectProfileId = null
     }
@@ -216,13 +220,32 @@ private fun VortexMobileRoot(
         vm.clearToast()
     }
 
+    LaunchedEffect(telemetry.lastError) {
+        val err = telemetry.lastError?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        snackState.showSnackbar(err)
+    }
+
     fun requestVpnConnect(profileId: String?) {
-        val prep = VpnService.prepare(ctx)
-        if (prep != null) {
-            pendingConnectProfileId = profileId
-            vpnPermissionLauncher.launch(prep)
-        } else {
-            vm.connectWithPermissionGranted(profileId)
+        runCatching {
+            VpnService.prepare(ctx)
+        }.onSuccess { prep ->
+            if (prep != null) {
+                pendingConnectProfileId = profileId
+                runCatching {
+                    vpnPermissionLauncher.launch(prep)
+                }.onFailure { err ->
+                    pendingConnectProfileId = null
+                    val msg = "Could not open VPN permission prompt: ${err.message}"
+                    com.zyrox.vortexvpn.vpn.VpnRuntimeState.addLog(msg)
+                    vm.notifyMessage(msg)
+                }
+            } else {
+                vm.connectWithPermissionGranted(profileId)
+            }
+        }.onFailure { err ->
+            val msg = "VPN prepare failed: ${err.message}"
+            com.zyrox.vortexvpn.vpn.VpnRuntimeState.addLog(msg)
+            vm.notifyMessage(msg)
         }
     }
 

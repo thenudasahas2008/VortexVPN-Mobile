@@ -67,7 +67,7 @@ class VortexVpnService : VpnService() {
         private const val CHANNEL_ID = "vortexvpn_shield_live"
         private const val NOTIF_ID = 7071
 
-        fun startConnect(context: Context, profileId: String) {
+        fun startConnect(context: Context, profileId: String): Result<Unit> = runCatching {
             val intent = Intent(context, VortexVpnService::class.java).apply {
                 action = ACTION_CONNECT
                 putExtra(EXTRA_PROFILE_ID, profileId)
@@ -279,7 +279,7 @@ class VortexVpnService : VpnService() {
                 error("Tunnel core failed to open local proxy port$hint")
             }
 
-            val mtu = if (profile.protocol == ProtocolKind.WIREGUARD) {
+            val initialMtu = if (profile.protocol == ProtocolKind.WIREGUARD) {
                 effectiveSettings.mtu.coerceIn(1280, 1420)
             } else {
                 effectiveSettings.mtu.coerceIn(1280, 4096)
@@ -288,26 +288,37 @@ class VortexVpnService : VpnService() {
                 effectiveSettings.customDns.trim().takeIf { it.isNotEmpty() } ?: "1.1.1.1"
             } else effectiveSettings.dnsPreset.ip
 
-            val builder = Builder()
-                .setSession("VortexVPN • ${profile.name}")
-                .setMtu(mtu)
-                .addAddress("10.10.10.1", 30)
-                .addRoute("0.0.0.0", 0)
-                .addAddress("fd00::1", 126)
-                .addRoute("::/0", 0)
-                .addDnsServer(dnsIp)
-            if (dnsIp != "8.8.8.8") {
-                builder.addDnsServer("8.8.8.8")
-            }
-            builder.setBlocking(false)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                builder.setMetered(false)
-            }
-            runCatching { builder.addDisallowedApplication(packageName) }
-                .onFailure { VpnRuntimeState.addLog("Warning: could not exclude self UID (${it.message})") }
+            fun establishTun(tunMtu: Int): ParcelFileDescriptor? = runCatching {
+                val b = Builder()
+                    .setSession("VortexVPN • ${profile.name}")
+                    .setMtu(tunMtu)
+                    .addAddress("10.10.10.1", 30)
+                    .addRoute("0.0.0.0", 0)
+                    .addAddress("fd00::1", 126)
+                    .addRoute("::/0", 0)
+                    .addDnsServer(dnsIp)
+                if (dnsIp != "8.8.8.8") {
+                    b.addDnsServer("8.8.8.8")
+                }
+                b.setBlocking(false)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    b.setMetered(false)
+                }
+                runCatching { b.addDisallowedApplication(packageName) }
+                    .onFailure { VpnRuntimeState.addLog("Warning: could not exclude self UID (${it.message})") }
+                b.establish()
+            }.getOrNull()
 
-            val established = builder.establish()
-                ?: error("Android failed creating VPN interface (permission revoked or another VPN is active)")
+            var mtu = initialMtu
+            var established = establishTun(mtu)
+            if (established == null && mtu != 1500) {
+                VpnRuntimeState.addLog("MTU $mtu rejected by device kernel - falling back to 1500")
+                mtu = 1500
+                established = establishTun(1500)
+            }
+            if (established == null) {
+                error("Android failed creating VPN interface (permission revoked or another VPN is active)")
+            }
             tunFd = established
 
             val yamlFile = File(envDir, "tun2socks.yml")

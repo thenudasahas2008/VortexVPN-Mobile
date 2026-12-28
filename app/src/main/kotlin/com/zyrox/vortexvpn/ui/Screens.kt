@@ -1110,7 +1110,7 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = mtuText,
                     onValueChange = { mtuText = it.filter(Char::isDigit) },
-                    label = { Text("Virtual TUN MTU (4096 Recommended - Best Max Speed)") },
+                    label = { Text("Virtual TUN MTU (1500 Recommended - Best Android Stability & Speed)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
@@ -1139,7 +1139,7 @@ fun SettingsScreen(
 
                 Button(
                     onClick = {
-                        val parsedMtu = (mtuText.toIntOrNull() ?: 4096).coerceIn(1280, 4096)
+                        val parsedMtu = (mtuText.toIntOrNull() ?: 1500).coerceIn(1280, 4096)
                         val prio = priorityText.split('\n', ',').map { it.trim() }.filter { it.isNotEmpty() }
                         val byp = bypassText.split('\n', ',').map { it.trim() }.filter { it.isNotEmpty() }
                         vm.saveSettings(

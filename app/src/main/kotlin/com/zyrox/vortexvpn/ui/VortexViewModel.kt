@@ -160,63 +160,21 @@ class VortexViewModel(app: Application) : AndroidViewModel(app) {
         val info = _updateInfo.value ?: return
         val url = info.apkDownloadUrl ?: return
         if (_isDownloadingUpdate.value) return
-
-        val readyApk = pendingInstallApk
-        if (readyApk != null && AppUpdateManager.isValidApkFile(readyApk, info.apkSizeBytes)) {
-            handleInstallOutcome(readyApk)
-            return
-        }
-
-        _isDownloadingUpdate.value = true
-        _updateDownloadPct.value = 0
-        _updateProgress.value = ApkDownloadProgress(0, 0L, info.apkSizeBytes, 0L)
-        _awaitingInstallPermission.value = false
-        viewModelScope.launch {
-            val viaVpn = telemetry.value.phase == ConnectionPhase.CONNECTED
-            val res = AppUpdateManager.downloadApk(
-                context = getApplication(),
-                downloadUrl = url,
-                targetVersion = info.latestVersion,
-                expectedSizeBytes = info.apkSizeBytes,
-                viaVpn = viaVpn,
-                httpPort = effectiveHttpPort(),
-                onProgress = { prog ->
-                    _updateDownloadPct.value = prog.percent
-                    _updateProgress.value = prog
-                }
-            )
-            _isDownloadingUpdate.value = false
-            res.onSuccess { file ->
-                pendingInstallApk = file
-                handleInstallOutcome(file)
-            }.onFailure { err ->
-                _updateProgress.value = null
-                showMessage("Update download failed: ${err.message}")
-            }
-        }
-    }
-
-    private fun handleInstallOutcome(apkFile: File) {
         val snap = telemetry.value
         val activeId = if (snap.phase == ConnectionPhase.CONNECTED || snap.phase == ConnectionPhase.CONNECTING || snap.phase == ConnectionPhase.RECONNECTING) {
             snap.profileId ?: _settings.value.selectedProfileId
         } else null
-        when (val outcome = AppUpdateManager.tryLaunchApkInstaller(getApplication(), apkFile)) {
+        when (val outcome = AppUpdateManager.openBrowserApkDownload(getApplication(), url)) {
             InstallLaunchOutcome.Launched -> {
-                _awaitingInstallPermission.value = false
                 _showUpdateDialog.value = false
                 if (!activeId.isNullOrEmpty()) {
                     runCatching {
                         File(getApplication<Application>().filesDir, "reconnect_after_update").writeText(activeId)
                     }
                 }
-            }
-            InstallLaunchOutcome.NeedsUnknownSourcesPermission -> {
-                _awaitingInstallPermission.value = true
-                showMessage("Enable 'Allow from this source' - VortexVPN will auto-open installer when you return")
+                showMessage("Opening APK download in browser...")
             }
             is InstallLaunchOutcome.Failed -> {
-                _awaitingInstallPermission.value = false
                 showMessage(outcome.message)
             }
         }
@@ -224,14 +182,6 @@ class VortexViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onAppResumed() {
         refreshBatteryOptimizationState()
-        val pending = pendingInstallApk
-        if (_awaitingInstallPermission.value && pending != null && pending.exists()) {
-            val canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-                getApplication<Application>().packageManager.canRequestPackageInstalls()
-            if (canInstall) {
-                handleInstallOutcome(pending)
-            }
-        }
     }
 
     fun refreshBatteryOptimizationState(): Boolean {
@@ -390,11 +340,30 @@ class VortexViewModel(app: Application) : AndroidViewModel(app) {
     fun connectWithPermissionGranted(profileId: String? = null) {
         val targetId = profileId ?: _settings.value.selectedProfileId ?: _profiles.value.firstOrNull()?.id
         if (targetId == null) {
+            VpnRuntimeState.addLog("Connect skipped: no server config imported")
             showMessage("Please import a server config first")
             return
         }
+        val profile = _profiles.value.firstOrNull { it.id == targetId }
         selectProfile(targetId)
-        VortexVpnService.startConnect(getApplication(), targetId)
+        VpnRuntimeState.addLog("Connect requested for '${profile?.name ?: targetId}'...")
+        VpnRuntimeState.updateTelemetry {
+            it.copy(
+                phase = ConnectionPhase.CONNECTING,
+                profileId = targetId,
+                profileName = profile?.name ?: it.profileName,
+                lastError = null,
+                tunnelWarning = null
+            )
+        }
+        VortexVpnService.startConnect(getApplication(), targetId).onFailure { err ->
+            val msg = err.message ?: "Failed starting VPN service"
+            VpnRuntimeState.addLog("Service start failed: $msg")
+            VpnRuntimeState.updateTelemetry {
+                it.copy(phase = ConnectionPhase.DISCONNECTED, lastError = msg)
+            }
+            showMessage("Connect error: $msg")
+        }
     }
 
     fun disconnectFromAppOnly() {
