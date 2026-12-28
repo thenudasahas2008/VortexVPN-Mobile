@@ -977,7 +977,7 @@ fun SettingsScreen(
                         "Downloading APK... $updateDownloadPct% ($dlStr$totStr$spdStr)"
                     }
                     isDownloadingUpdate -> "Downloading APK... $updateDownloadPct%"
-                    awaitingInstallPermission -> "Allow 'Install unknown apps' in Settings — installer will auto-open when you return"
+                    awaitingInstallPermission -> "Allow 'Install unknown apps' in Settings - installer will auto-open when you return"
                     updateInfo?.updateAvailable == true -> "New update v${updateInfo?.latestVersion}$sizeTag available (current v$verStr)"
                     updateInfo != null -> "Up to date (v$verStr • latest GitHub v${updateInfo?.latestVersion ?: verStr})"
                     else -> "Installed v$verStr • Auto-checks thenudasahas2008/VortexVPN-Mobile"
@@ -1110,7 +1110,7 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = mtuText,
                     onValueChange = { mtuText = it.filter(Char::isDigit) },
-                    label = { Text("Virtual TUN MTU (1500 Recommended — Best 4G/5G/Wi-Fi Stability)") },
+                    label = { Text("Virtual TUN MTU (1500 Recommended - Best 4G/5G/Wi-Fi Stability)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
@@ -1120,7 +1120,7 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = priorityText,
                     onValueChange = { priorityText = it },
-                    label = { Text("Priority VPN Domains (Press Enter for new line — e.g. online-fix.me)") },
+                    label = { Text("Priority VPN Domains (Press Enter for new line - e.g. online-fix.me)") },
                     minLines = 3,
                     maxLines = 6,
                     modifier = Modifier.fillMaxWidth(),
@@ -1130,7 +1130,7 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = bypassText,
                     onValueChange = { bypassText = it },
-                    label = { Text("Direct Bypass Domains (Optional — Enter for new line)") },
+                    label = { Text("Direct Bypass Domains (Optional - Enter for new line)") },
                     minLines = 2,
                     maxLines = 5,
                     modifier = Modifier.fillMaxWidth(),

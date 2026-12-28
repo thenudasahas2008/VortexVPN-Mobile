@@ -403,7 +403,7 @@ private fun VortexMobileRoot(
                         Text(progressLine, color = VortexColors.Cyan, fontSize = 11.5.sp)
                     } else if (awaitingInstallPermission) {
                         Text(
-                            "Allow 'Install unknown apps' for VortexVPN in Settings — the installer will open automatically when you return.",
+                            "Allow 'Install unknown apps' for VortexVPN in Settings - the installer will open automatically when you return.",
                             color = VortexColors.Amber,
                             fontSize = 11.5.sp
                         )

@@ -144,7 +144,7 @@ class VortexVpnService : VpnService() {
      * VortexVPN away from Android's Recents screen. Only explicit in-app Disconnect stops it.
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
-        VpnRuntimeState.addLog("App cleared from Recents — VPN tunnel remains active")
+        VpnRuntimeState.addLog("App cleared from Recents - VPN tunnel remains active")
         if (!userRequestedDisconnect && (coreController?.isRunning == true || tunFd != null)) {
             val name = activeProfile?.name ?: "Shield"
             promoteForeground("VortexVPN • $name", "Tunnel locked across Recents & calls")
@@ -326,7 +326,7 @@ class VortexVpnService : VpnService() {
 
             delay(180)
             if (!controller.isRunning || !TProxyService.TProxyIsRunning()) {
-                val hint = coreFailureHint.get()?.let { " — $it" }.orEmpty()
+                val hint = coreFailureHint.get()?.let { " - $it" }.orEmpty()
                 error("Tunnel engine stopped during startup$hint")
             }
 
@@ -386,7 +386,7 @@ class VortexVpnService : VpnService() {
 
                 // Check core health & auto-recover if OS or idle stalled it
                 if (!controller.isRunning) {
-                    VpnRuntimeState.addLog("Tunnel core paused — recovering automatically...")
+                    VpnRuntimeState.addLog("Tunnel core paused - recovering automatically...")
                     VpnRuntimeState.updateTelemetry {
                         it.copy(
                             phase = ConnectionPhase.RECONNECTING,
@@ -454,7 +454,7 @@ class VortexVpnService : VpnService() {
                             }
                         } else if (tick >= 6) {
                             VpnRuntimeState.updateTelemetry {
-                                it.copy(tunnelWarning = "Server handshake timed out — verify active config, SNI, or server port")
+                                it.copy(tunnelWarning = "Server handshake timed out - verify active config, SNI, or server port")
                             }
                         }
                     }
@@ -474,7 +474,7 @@ class VortexVpnService : VpnService() {
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 val label = describeNetwork(cm, network)
-                VpnRuntimeState.addLog("Network ready ($label) — keeping tunnel alive")
+                VpnRuntimeState.addLog("Network ready ($label) - keeping tunnel alive")
                 VpnRuntimeState.updateTelemetry {
                     val prev = it.underlyingNetworkLabel
                     val switched = prev != "Standby" && prev != label
@@ -496,7 +496,7 @@ class VortexVpnService : VpnService() {
             override fun onLost(network: Network) {
                 // During phone calls or Wi-Fi/4G handoffs, DO NOT disconnect VpnService!
                 // Xray will transparently open new sockets once radio stabilizes.
-                VpnRuntimeState.addLog("Underlying carrier handoff / call transition — holding VPN tunnel")
+                VpnRuntimeState.addLog("Underlying carrier handoff / call transition - holding VPN tunnel")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
                     runCatching { setUnderlyingNetworks(null) }
                 }

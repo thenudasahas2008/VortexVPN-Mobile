@@ -90,7 +90,7 @@ class VortexViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         VpnRuntimeState.setSpeedTests(store.loadSpeedTests())
-        // Silent background check at launch — pops up update modal automatically if newer APK is released
+        // Silent background check at launch - pops up update modal automatically if newer APK is released
         viewModelScope.launch {
             delay(1600)
             checkForUpdates(silent = true, openPopupIfAvailable = true)
@@ -192,7 +192,7 @@ class VortexViewModel(app: Application) : AndroidViewModel(app) {
             }
             InstallLaunchOutcome.NeedsUnknownSourcesPermission -> {
                 _awaitingInstallPermission.value = true
-                showMessage("Enable 'Allow from this source' — VortexVPN will auto-open installer when you return")
+                showMessage("Enable 'Allow from this source' - VortexVPN will auto-open installer when you return")
             }
             is InstallLaunchOutcome.Failed -> {
                 _awaitingInstallPermission.value = false

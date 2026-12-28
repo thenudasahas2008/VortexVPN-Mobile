@@ -199,7 +199,7 @@ object AppUpdateManager {
 
     fun tryLaunchApkInstaller(context: Context, apkFile: File): InstallLaunchOutcome {
         if (!apkFile.exists()) {
-            return InstallLaunchOutcome.Failed("Update APK missing — please tap Download & Install again")
+            return InstallLaunchOutcome.Failed("Update APK missing - please tap Download & Install again")
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !context.packageManager.canRequestPackageInstalls()
