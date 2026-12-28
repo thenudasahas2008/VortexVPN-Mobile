@@ -34,7 +34,8 @@ object XrayConfigBuilder {
     fun applyOverrides(
         profile: VpnProfile,
         settings: AppSettings,
-        resolvedServerIp: String? = null
+        resolvedServerIp: String? = null,
+        fetchedCertSha256: String? = null
     ): JsonObject {
         val base = runCatching {
             json.parseToJsonElement(profile.outboundJson).jsonObject
@@ -123,6 +124,8 @@ object XrayConfigBuilder {
             existingStream["realitySettings"] = JsonObject(rm)
         } else if (existingSec == "tls" || overrideSni != null || existingTls != null) {
             val tm = existingTls ?: mutableMapOf()
+            // Xray-core v26+ removed allowInsecure completely in favor of pinnedPeerCertSha256 / verifyPeerCertByName
+            tm.remove("allowInsecure")
             if (overrideSni != null) {
                 tm["serverName"] = JsonPrimitive(overrideSni)
             } else if (!tm.containsKey("serverName") && fallbackHostSni != null) {
@@ -130,8 +133,15 @@ object XrayConfigBuilder {
             }
             val activeSni = tm["serverName"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val sniMismatch = activeSni.isNotEmpty() && srvTrim.isNotEmpty() && !activeSni.equals(srvTrim, ignoreCase = true)
-            val insecure = profile.allowInsecure || (settings.autoSniInsecure && sniMismatch)
-            tm["allowInsecure"] = JsonPrimitive(insecure)
+            val insecureNeeded = profile.allowInsecure || (settings.autoSniInsecure && sniMismatch)
+            if (insecureNeeded && !tm.containsKey("pinnedPeerCertSha256")) {
+                val pin = fetchedCertSha256?.trim()?.takeIf { it.isNotEmpty() }
+                if (pin != null) {
+                    tm["pinnedPeerCertSha256"] = JsonPrimitive(pin)
+                } else if (fallbackHostSni != null && !tm.containsKey("verifyPeerCertByName")) {
+                    tm["verifyPeerCertByName"] = JsonPrimitive(fallbackHostSni)
+                }
+            }
             if (fp != null) {
                 if (fp == "none") tm.remove("fingerprint") else tm["fingerprint"] = JsonPrimitive(fp)
             }
@@ -223,7 +233,8 @@ object XrayConfigBuilder {
     fun buildConfig(
         profile: VpnProfile,
         settings: AppSettings,
-        resolvedServerIp: String? = null
+        resolvedServerIp: String? = null,
+        fetchedCertSha256: String? = null
     ): String {
         val primaryDns = when (settings.dnsPreset) {
             com.zyrox.vortexvpn.data.DnsPreset.CUSTOM ->
@@ -232,7 +243,7 @@ object XrayConfigBuilder {
         }
         val priorityDomains = normalizeDomains(settings.priorityVpnDomains)
         val bypassDomains = normalizeDomains(settings.directBypassDomains)
-        val proxyOutbound = applyOverrides(profile, settings, resolvedServerIp)
+        val proxyOutbound = applyOverrides(profile, settings, resolvedServerIp, fetchedCertSha256)
 
         val inbounds = buildJsonArray {
             // SOCKS5 + UDP inbound connected from hev-socks5-tunnel

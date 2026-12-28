@@ -31,7 +31,13 @@ class UriParserAndConfigTest {
         assertEquals("fast.com", p.sni)
 
         val settings = AppSettings(autoSniInsecure = true, optimizeWebQuic = true, priorityVpnDomains = listOf("https://online-fix.me/"))
-        val cfgStr = XrayConfigBuilder.buildConfig(p, settings, resolvedServerIp = "139.162.57.154")
+        val samplePin = "ae243d668ec9c7f74a0dcd1ad21c6676b4efe30c39728934b362093af886bf77"
+        val cfgStr = XrayConfigBuilder.buildConfig(
+            p,
+            settings,
+            resolvedServerIp = "139.162.57.154",
+            fetchedCertSha256 = samplePin
+        )
         val root = json.parseToJsonElement(cfgStr).jsonObject
 
         val outbounds = root["outbounds"]!!.jsonArray
@@ -47,7 +53,9 @@ class UriParserAndConfigTest {
 
         val stream = proxyOb["streamSettings"]!!.jsonObject
         assertEquals("/ws", stream["wsSettings"]!!.jsonObject["path"]!!.jsonPrimitive.content)
-        assertEquals(true, stream["tlsSettings"]!!.jsonObject["allowInsecure"]!!.jsonPrimitive.booleanOrNull)
+        val tls = stream["tlsSettings"]!!.jsonObject
+        assertFalse(tls.containsKey("allowInsecure"))
+        assertEquals(samplePin, tls["pinnedPeerCertSha256"]!!.jsonPrimitive.content)
         assertFalse(stream["sockopt"]!!.jsonObject.containsKey("tcpNoDelay"))
         assertEquals("AsIs", root["routing"]!!.jsonObject["domainStrategy"]!!.jsonPrimitive.content)
 

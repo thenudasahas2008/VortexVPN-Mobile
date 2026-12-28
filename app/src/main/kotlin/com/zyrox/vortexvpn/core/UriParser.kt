@@ -250,7 +250,9 @@ object UriParser {
                 hostHeader = hostHdr,
                 path = rawPath ?: svc,
                 mode = mode,
-                headerType = q["headertype"]
+                headerType = q["headertype"],
+                pcs = q["pcs"] ?: q["pinnedpeercertsha256"],
+                vcn = q["vcn"] ?: q["verifypeercertbyname"]
             ))
         }
 
@@ -332,7 +334,9 @@ object UriParser {
                 hostHeader = host,
                 path = path,
                 mode = obj["type"]?.jsonPrimitive?.contentOrNull,
-                headerType = obj["type"]?.jsonPrimitive?.contentOrNull
+                headerType = obj["type"]?.jsonPrimitive?.contentOrNull,
+                pcs = obj["pcs"]?.jsonPrimitive?.contentOrNull,
+                vcn = obj["vcn"]?.jsonPrimitive?.contentOrNull
             ))
         }
 
@@ -396,7 +400,9 @@ object UriParser {
                 hostHeader = hostHdr,
                 path = rawPath,
                 mode = q["mode"],
-                headerType = q["headertype"]
+                headerType = q["headertype"],
+                pcs = q["pcs"] ?: q["pinnedpeercertsha256"],
+                vcn = q["vcn"] ?: q["verifypeercertbyname"]
             ))
         }
 
@@ -619,7 +625,9 @@ object UriParser {
         hostHeader: String?,
         path: String?,
         mode: String?,
-        headerType: String? = null
+        headerType: String? = null,
+        pcs: String? = null,
+        vcn: String? = null
     ): JsonObject = buildJsonObject {
         val net = when (network.lowercase()) {
             "websocket" -> "ws"
@@ -644,7 +652,8 @@ object UriParser {
                 put("security", "tls")
                 put("tlsSettings", buildJsonObject {
                     if (!sni.isNullOrBlank()) put("serverName", sni)
-                    put("allowInsecure", allowInsecure)
+                    if (!pcs.isNullOrBlank()) put("pinnedPeerCertSha256", pcs)
+                    if (!vcn.isNullOrBlank()) put("verifyPeerCertByName", vcn)
                     if (!fp.isNullOrBlank() && fp != "none") put("fingerprint", fp)
                     if (!alpn.isNullOrBlank()) {
                         put("alpn", buildJsonArray {

@@ -47,8 +47,15 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.X509TrustManager
 
 class VortexVpnService : VpnService() {
 
@@ -235,10 +242,16 @@ class VortexVpnService : VpnService() {
                 VpnRuntimeState.addLog("Resolved node ${profile.server} -> $resolvedIp")
             }
 
+            // When allowInsecure or SNI spoofing is active, fetch the peer TLS cert SHA-256 for Xray v26 pinning
+            val tlsPinSha256 = maybeFetchTlsCertPin(profile, effectiveSettings, resolvedIp)
+            if (!tlsPinSha256.isNullOrBlank()) {
+                VpnRuntimeState.addLog("Pinned peer TLS cert SHA-256 (${tlsPinSha256.take(12)}...)")
+            }
+
             val envDir = File(filesDir, "xray_env").apply { mkdirs() }
             Libv2ray.initCoreEnv(envDir.absolutePath, "")
 
-            val xrayJson = XrayConfigBuilder.buildConfig(profile, effectiveSettings, resolvedIp)
+            val xrayJson = XrayConfigBuilder.buildConfig(profile, effectiveSettings, resolvedIp, tlsPinSha256)
             File(envDir, "active_xray.json").writeText(xrayJson, Charsets.UTF_8)
 
             val coreFailureHint = AtomicReference<String?>(null)
@@ -581,6 +594,62 @@ class VortexVpnService : VpnService() {
             addrs.firstOrNull()
         }
         return chosen?.hostAddress
+    }
+
+    private fun maybeFetchTlsCertPin(
+        profile: VpnProfile,
+        settings: AppSettings,
+        resolvedIp: String?
+    ): String? {
+        if (profile.protocol == ProtocolKind.WIREGUARD) return null
+        val sni = profile.sni?.trim()?.takeIf { it.isNotEmpty() }
+        val srv = profile.server.trim()
+        val hasMismatch = !sni.isNullOrEmpty() && srv.isNotEmpty() && !sni.equals(srv, ignoreCase = true)
+        if (!profile.allowInsecure && !(settings.autoSniInsecure && hasMismatch)) {
+            return null
+        }
+        if (profile.outboundJson.contains("reality", ignoreCase = true)) return null
+        if (profile.outboundJson.contains("pinnedPeerCertSha256", ignoreCase = true)) return null
+
+        val targetHost = resolvedIp?.takeIf { it.isNotEmpty() } ?: srv
+        if (targetHost.isEmpty() || targetHost == "custom" || profile.port <= 0) return null
+
+        return runCatching {
+            val tm = arrayOf<javax.net.ssl.TrustManager>(object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            })
+            val sslCtx = SSLContext.getInstance("TLS").apply { init(null, tm, SecureRandom()) }
+            val cm = getSystemService(ConnectivityManager::class.java)
+            val baseSocket = (cm?.activeNetwork?.socketFactory?.createSocket() ?: Socket()).apply {
+                soTimeout = 4000
+                connect(InetSocketAddress(targetHost, profile.port), 4000)
+            }
+            val sniHost = sni ?: srv.takeIf { it.isNotEmpty() && it != "custom" } ?: targetHost
+            val sslSocket = (sslCtx.socketFactory.createSocket(baseSocket, sniHost, profile.port, true) as SSLSocket).apply {
+                soTimeout = 4000
+                if (!sni.isNullOrEmpty() && !isLiteralIpv4Or6(sni)) {
+                    val params = sslParameters
+                    params.serverNames = listOf(SNIHostName(sni))
+                    sslParameters = params
+                }
+                startHandshake()
+            }
+            val cert = sslSocket.session.peerCertificates.firstOrNull()
+            runCatching { sslSocket.close() }
+            if (cert != null) {
+                val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+                digest.joinToString("") { b -> String.format(Locale.US, "%02x", b.toInt() and 0xff) }
+            } else null
+        }.getOrNull()
+    }
+
+    private fun isLiteralIpv4Or6(host: String): Boolean {
+        val clean = host.trim().trimStart('[').trimEnd(']')
+        if (clean.contains(':')) return true
+        val parts = clean.split('.')
+        return parts.size == 4 && parts.all { p -> p.toIntOrNull()?.let { it in 0..255 } == true }
     }
 
     private suspend fun stopTunnelAndSelf() = tunnelMutex.withLock {
