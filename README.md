@@ -17,5 +17,16 @@
 - **Config Import & Tuning:** `vless://`, `vmess://`, `trojan://`, `ss://`, `wireguard://`, WireGuard `.conf`, JSON, Subscription URLs, Clipboard Paste, File import, SNI/Host/Transport/uTLS tuning & Auto-SNI cert mismatch handling.
 - **Ookla-Style 270° Speed Test & Site Tester:** Multi-mirror Download/Upload/Ping/Jitter gauge + `online-fix.me` reachability checker.
 
+## Recent Updates (`v1.0.13` - `v1.0.14`)
+- **v1.0.14:** Added automatic silent-stall detection and core tunnel recovery when receive bytes stall with repeated failed health checks.
+- **v1.0.13:** Removed Google Play Protect false-positive triggers, migrated Xray v26.12 flat `settings` + TLS SHA-256 pinning (`pinnedPeerCertSha256`), IPv4-only TUN fallback, and explicit VPN permission/establish error reporting.
+
+## Build APK from Source
+Requirements: **JDK 17+**, **Android SDK (compileSdk 36 / targetSdk 35)**, and `app/vortexvpn-release.jks` signing keystore.
+```powershell
+.\gradlew.bat test assembleRelease
+# Signed APK output: app\build\outputs\apk\release\app-release.apk
+```
+
 ## Related Repository
 - **Windows PC Edition:** [VortexVPN-PC](https://github.com/thenudasahas2008/VortexVPN-PC)
