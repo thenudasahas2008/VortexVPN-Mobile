@@ -51,6 +51,8 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
@@ -439,6 +441,8 @@ class VortexVpnService : VpnService() {
             var tick = 0
             val baseTx = sessionBaseUpBytes
             val baseRx = sessionBaseDownBytes
+            val staleDelayStreak = AtomicInteger(0)
+            val lastProbeRxBytes = AtomicLong(0L)
 
             while (isActive && !userRequestedDisconnect) {
                 delay(1000)
@@ -499,7 +503,12 @@ class VortexVpnService : VpnService() {
 
                 tick++
                 if (tick == 1 || tick % 6 == 0) {
+                    val curRxSnapshot = prevRx
                     launch {
+                        val prevMeasuredRx = lastProbeRxBytes.getAndSet(curRxSnapshot)
+                        if (curRxSnapshot > prevMeasuredRx) {
+                            staleDelayStreak.set(0)
+                        }
                         var delayMs = runCatching {
                             controller.measureDelay("https://www.gstatic.com/generate_204")
                         }.getOrDefault(-1L)
@@ -509,12 +518,32 @@ class VortexVpnService : VpnService() {
                             }.getOrDefault(-1L)
                         }
                         if (delayMs > 0) {
+                            staleDelayStreak.set(0)
                             VpnRuntimeState.updateTelemetry {
                                 it.copy(pingMs = delayMs.toInt(), tunnelWarning = null)
                             }
-                        } else if (tick >= 6) {
-                            VpnRuntimeState.updateTelemetry {
-                                it.copy(tunnelWarning = "Server handshake timed out - verify active config, SNI, or server port")
+                        } else if (curRxSnapshot <= prevMeasuredRx && tick >= 6) {
+                            val streak = staleDelayStreak.incrementAndGet()
+                            if (streak >= 4 && !userRequestedDisconnect) {
+                                staleDelayStreak.set(0)
+                                VpnRuntimeState.addLog("Tunnel stalled silently - recovering automatically...")
+                                VpnRuntimeState.updateTelemetry {
+                                    it.copy(
+                                        phase = ConnectionPhase.RECONNECTING,
+                                        upBps = 0L,
+                                        downBps = 0L,
+                                        tunnelWarning = "Recovering stalled tunnel automatically..."
+                                    )
+                                }
+                                sessionBaseUpBytes = baseTx + prevTx
+                                sessionBaseDownBytes = baseRx + prevRx
+                                serviceScope.launch {
+                                    startTunnel(profile.id, resetTotals = false)
+                                }
+                            } else {
+                                VpnRuntimeState.updateTelemetry {
+                                    it.copy(tunnelWarning = "Server handshake timed out - verify active config, SNI, or server port")
+                                }
                             }
                         }
                     }

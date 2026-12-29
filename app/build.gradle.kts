@@ -11,8 +11,8 @@ android {
     applicationId = "com.zyrox.vortexvpn"
     minSdk = 29
     targetSdk = 35
-    versionCode = 14
-    versionName = "1.0.13"
+    versionCode = 15
+    versionName = "1.0.14"
 
     ndk {
       abiFilters += listOf("arm64-v8a", "armeabi-v7a")
