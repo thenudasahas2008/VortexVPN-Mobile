@@ -1,6 +1,7 @@
 package com.zyrox.vortexvpn.ui
 
 import android.app.Application
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
@@ -364,6 +365,13 @@ class VortexViewModel(app: Application) : AndroidViewModel(app) {
             }
             showMessage("Connect error: $msg")
         }
+    }
+
+    fun copyProfileLink(profile: VpnProfile) {
+        val shareText = UriParser.exportShareUri(profile)
+        val cm = getApplication<Application>().getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("VortexVPN Config", shareText))
+        showMessage("Copied '${profile.name}' config link")
     }
 
     fun disconnectFromAppOnly() {

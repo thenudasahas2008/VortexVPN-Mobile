@@ -106,4 +106,16 @@ class UriParserAndConfigTest {
         assertFalse(AppUpdateManager.isNewerVersion("1.0.2", "1.0.2"))
         assertFalse(AppUpdateManager.isNewerVersion("1.0.1", "1.0.2"))
     }
+
+    @Test
+    fun exportsShareableUriWithTunedFields() {
+        val raw = "vless://b831381d-6324-4d53-ad4f-8cda48b30811@old.example.com:443?security=tls&sni=old.sni&type=tcp#OldName"
+        val orig = UriParser.parseImportText(raw, "Clipboard").getOrThrow().first()
+        val tuned = orig.copy(name = "MyNode", server = "1.2.3.4", port = 8443, sni = "fast.com", allowInsecure = true)
+        val exported = UriParser.exportShareUri(tuned)
+        assertTrue(exported.startsWith("vless://b831381d-6324-4d53-ad4f-8cda48b30811@1.2.3.4:8443?"))
+        assertTrue(exported.contains("sni=fast.com"))
+        assertTrue(exported.contains("allowInsecure=1"))
+        assertTrue(exported.endsWith("#MyNode"))
+    }
 }

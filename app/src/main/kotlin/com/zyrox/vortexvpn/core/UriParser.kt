@@ -17,6 +17,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.net.URI
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 import java.util.UUID
@@ -731,6 +732,58 @@ object UriParser {
 
     private fun cleanHost(host: String?): String? =
         host?.trim()?.trimStart('[')?.trimEnd(']')?.takeIf { it.isNotEmpty() }
+
+    fun exportShareUri(profile: VpnProfile): String {
+        val raw = profile.rawUri.trim()
+        val schemeIdx = raw.indexOf("://")
+        if (schemeIdx <= 0) return raw
+        val scheme = raw.substring(0, schemeIdx).lowercase()
+        if (scheme == "ss") {
+            val base = raw.substringBefore("#")
+            val frag = URLEncoder.encode(profile.name.ifBlank { "Shadowsocks" }, "UTF-8").replace("+", "%20")
+            return "$base#$frag"
+        }
+        if (scheme !in setOf("vless", "trojan", "hysteria2", "hy2", "tuic", "ssh")) {
+            return raw
+        }
+        return runCatching {
+            val withoutFrag = raw.substring(schemeIdx + 3).substringBefore("#")
+            val atIdx = withoutFrag.indexOf('@')
+            val userInfo = if (atIdx >= 0) withoutFrag.substring(0, atIdx) else ""
+            val afterAt = if (atIdx >= 0) withoutFrag.substring(atIdx + 1) else withoutFrag
+            val qRaw = afterAt.substringAfter("?", "")
+            val params = queryMap(qRaw).toMutableMap()
+
+            val sni = profile.sni?.trim().orEmpty()
+            if (sni.isNotEmpty()) params["sni"] = sni else params.remove("sni")
+            val hostHdr = profile.hostHeader?.trim().orEmpty()
+            if (hostHdr.isNotEmpty()) params["host"] = hostHdr else params.remove("host")
+            val tr = profile.transport?.trim()?.lowercase().orEmpty()
+            if (tr.isNotEmpty() && tr != "tcp") params["type"] = tr
+            val pth = profile.path?.trim().orEmpty()
+            if (pth.isNotEmpty()) {
+                if (tr == "grpc") params["serviceName"] = pth else params["path"] = pth
+            }
+            val fp = profile.utlsFingerprint?.trim().orEmpty()
+            if (fp.isNotEmpty() && fp != "none") params["fp"] = fp
+            if (profile.allowInsecure) params["allowInsecure"] = "1"
+
+            val srv = profile.server.trim()
+            val formattedHost = if (srv.contains(":") && !srv.startsWith("[")) "[$srv]" else srv
+            val authPrefix = if (userInfo.isNotEmpty()) "$userInfo@" else ""
+            val qStr = params.entries.joinToString("&") { (k, v) ->
+                val encK = URLEncoder.encode(k, "UTF-8").replace("+", "%20")
+                val encV = URLEncoder.encode(v, "UTF-8").replace("+", "%20")
+                "$encK=$encV"
+            }
+            val frag = URLEncoder.encode(profile.name.ifBlank { "VortexVPN" }, "UTF-8").replace("+", "%20")
+            buildString {
+                append("$scheme://$authPrefix$formattedHost:${profile.port}")
+                if (qStr.isNotEmpty()) append("?$qStr")
+                append("#$frag")
+            }
+        }.getOrDefault(raw)
+    }
 
     private fun percentDecode(s: String): String =
         runCatching { URLDecoder.decode(s.replace("+", "%2B"), "UTF-8") }.getOrDefault(s)

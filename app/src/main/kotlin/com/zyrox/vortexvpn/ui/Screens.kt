@@ -295,6 +295,17 @@ fun DashboardScreen(
                             }
                         }
 
+                        if (selectedProf != null) {
+                            OutlinedButton(
+                                onClick = { vm.copyProfileLink(selectedProf) },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, VortexColors.Border),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy Config", tint = VortexColors.Cyan, modifier = Modifier.size(16.dp))
+                            }
+                        }
+
                         Button(
                             onClick = onOpenImport,
                             shape = RoundedCornerShape(12.dp),
@@ -671,6 +682,9 @@ fun ConfigsScreen(
                                     )
                                 ) {
                                     Text(if (isActive) "Active" else "Connect", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                                IconButton(onClick = { vm.copyProfileLink(prof) }) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy Config", tint = VortexColors.Cyan, modifier = Modifier.size(18.dp))
                                 }
                                 OutlinedButton(
                                     onClick = { tuneTarget = prof },

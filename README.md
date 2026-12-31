@@ -4,7 +4,7 @@
 
 ## Download & Install (Android 10+)
 1. Go to the **[Latest Releases Page](https://github.com/thenudasahas2008/VortexVPN-Mobile/releases/latest)**.
-2. Download **`VortexVPN-v1.0.14.apk`** on your phone.
+2. Download **`VortexVPN-v1.0.15.apk`** on your phone.
 3. Open the downloaded `.apk` (enable **Install unknown apps** if prompted by Android).
 4. Grant VPN connection permission when tapping **CONNECT**, and tap **Allow** on the **Unrestricted Background Battery** banner for maximum resilience across phone calls and Recents swipes.
 
@@ -17,7 +17,8 @@
 - **Config Import & Tuning:** `vless://`, `vmess://`, `trojan://`, `ss://`, `wireguard://`, WireGuard `.conf`, JSON, Subscription URLs, Clipboard Paste, File import, SNI/Host/Transport/uTLS tuning & Auto-SNI cert mismatch handling.
 - **Ookla-Style 270° Speed Test & Site Tester:** Multi-mirror Download/Upload/Ping/Jitter gauge + `online-fix.me` reachability checker.
 
-## Recent Updates (`v1.0.13` - `v1.0.14`)
+## Recent Updates (`v1.0.13` - `v1.0.15`)
+- **v1.0.15:** Added one-click **Copy** button on Shield and Config cards to export shareable config links (`vless://`, `trojan://`, `ss://`, etc., including tuned edits) directly to clipboard.
 - **v1.0.14:** Added automatic silent-stall detection and core tunnel recovery when receive bytes stall with repeated failed health checks.
 - **v1.0.13:** Removed Google Play Protect false-positive triggers, migrated Xray v26.12 flat `settings` + TLS SHA-256 pinning (`pinnedPeerCertSha256`), IPv4-only TUN fallback, and explicit VPN permission/establish error reporting.
 
